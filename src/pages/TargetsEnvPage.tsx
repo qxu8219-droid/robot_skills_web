@@ -14,13 +14,18 @@ import {
 import { SimPipelineGraph, SpotlightFrame } from '../components/CreativeWidgets';
 import { MODE_LABELS } from '../data/seed';
 import { useApp } from '../store/AppContext';
-import { TargetDevice } from '../types/domain';
+import { EnvironmentRevision, TargetDevice } from '../types/domain';
+import { isMockTarget, LOOPBACK_TARGET } from '../api/plans';
+import { activeRun } from '../api/review';
 
 import SIM_MESH_BANNER from '../assets/images/sim_isaac_mesh_1798516854781.jpg';
 
 export const TargetsEnvPage: React.FC = () => {
   const {
-    targets,
+    apiMode,
+    notify,
+    targets: catalog,
+    runs,
     components,
     environments,
     navigate,
@@ -36,6 +41,12 @@ export const TargetsEnvPage: React.FC = () => {
     sessionRole,
   } = useApp();
 
+  const targets = apiMode ? catalog.map(target => {
+    const current = runs.find(run => run.targetId === target.id && activeRun(run));
+    const previous = runs.find(run => run.id === target.activeRunId);
+    return {...target, activeRunId: current?.id ?? (previous ? null : target.activeRunId)};
+  }) : catalog;
+
   const [tab, setTab] = useState<'targets' | 'components'>('targets');
 
   const [connectModalTarget, setConnectModalTarget] = useState<TargetDevice | null>(null);
@@ -48,6 +59,10 @@ export const TargetsEnvPage: React.FC = () => {
   const [captureTarget, setCaptureTarget] = useState<TargetDevice | null>(null);
   const [capChannels, setCapChannels] = useState<string[]>(['arm.observed', 'gripper.observed']);
   const [capNotes, setCapNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [parent, setParent] = useState<EnvironmentRevision | null>(null);
+  const [environmentName, setEnvironmentName] = useState('');
+  const [extraComponents, setExtraComponents] = useState<string[]>([]);
 
   const [showCompModal, setShowCompModal] = useState(false);
   const [compName, setCompName] = useState('');
@@ -77,12 +92,39 @@ export const TargetsEnvPage: React.FC = () => {
     setConnectModalTarget(null);
   };
 
-  const handleStartCapture = (e: React.FormEvent) => {
+  const handleStartCapture = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!captureTarget) return;
-    const run = startCaptureRun(captureTarget.id, capChannels, capNotes);
-    setCaptureTarget(null);
-    if (run) navigate({ page: 'run_detail', runId: run.id });
+    if (submitting || !captureTarget || !capChannels.length || sessionRole === 'observer') return;
+    setSubmitting(true);
+    try {
+      const run = await startCaptureRun(captureTarget.id, capChannels, capNotes);
+      if (run) {
+        setCaptureTarget(null);
+        navigate({ page: 'run_detail', runId: run.id });
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '录制请求失败', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveEnvironment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!parent || submitting || !environmentName.trim() || sessionRole === 'observer') return;
+    setSubmitting(true);
+    try {
+      const revision = await saveEnvironmentRevision({
+        parentRevisionId: parent.id, name: environmentName.trim(), version: parent.version, scene: parent.scene,
+        description: `派生自 ${parent.id}`, componentIds: [...parent.componentIds, ...extraComponents],
+      });
+      setParent(null);
+      notify(`已保存 ${revision.name} · ${revision.version}`, 'success');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '保存环境失败', 'error');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleRegisterComponent = (e: React.FormEvent) => {
@@ -115,7 +157,8 @@ export const TargetsEnvPage: React.FC = () => {
             设备与仿真环境
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            管理 R1 Pro 真机、Isaac Sim 与测试台，维护求解器组件并发起只读录制。连接本身不会触发动作。
+            {apiMode ? '仅展示虚拟设备、R1 Pro 隔离回环与本地仿真环境。真机连接和控制均已禁用。'
+              : '管理 R1 Pro 真机、Isaac Sim 与测试台，维护求解器组件并发起只读录制。连接本身不会触发动作。'}
           </p>
         </div>
 
@@ -143,7 +186,7 @@ export const TargetsEnvPage: React.FC = () => {
             </button>
           </div>
 
-          {tab === 'targets' ? (
+          {!apiMode && (tab === 'targets' ? (
             <button
               disabled={sessionRole === 'observer'}
               onClick={() => setShowTargetModal(true)}
@@ -161,7 +204,7 @@ export const TargetsEnvPage: React.FC = () => {
               <Plus className="w-3.5 h-3.5" />
               登记新组件
             </button>
-          )}
+          ))}
         </div>
       </div>
 
@@ -183,7 +226,7 @@ export const TargetsEnvPage: React.FC = () => {
                 }
                 className={tgt.disabled ? 'opacity-65' : ''}
               >
-                <div className="p-6 space-y-5">
+                <div data-target-id={tgt.id} className="p-6 space-y-5">
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2.5 flex-wrap">
@@ -201,7 +244,8 @@ export const TargetsEnvPage: React.FC = () => {
                           : 'text-slate-500'
                       }`}
                     >
-                      {tgt.connected ? (tgt.readOnly ? '● 只读已连接' : '● 已连接') : '○ 未连接'}
+                      {apiMode ? (tgt.disabled ? '○ 缺少依赖' : '● 可用') :
+                        tgt.connected ? (tgt.readOnly ? '● 只读已连接' : '● 已连接') : '○ 未连接'}
                     </span>
                   </div>
 
@@ -213,33 +257,33 @@ export const TargetsEnvPage: React.FC = () => {
                       </div>
                     </div>
                     <div>
-                      <div className="text-slate-500">反馈状态</div>
+                      <div className="text-slate-500">{apiMode ? '录制通道' : '反馈状态'}</div>
                       <div className="font-medium text-slate-200 mt-0.5">
-                        {tgt.feedbackAvailable ? '可用' : '无反馈'}
+                        {apiMode ? tgt.captureChannels?.length : tgt.feedbackAvailable ? '可用' : '无反馈'}
                       </div>
                     </div>
                     <div>
-                      <div className="text-slate-500">采样频率</div>
-                      <div className="font-mono-num text-slate-200 mt-0.5">{tgt.samplingHz} Hz</div>
+                      <div className="text-slate-500">{apiMode ? '提交方式' : '采样频率'}</div>
+                      <div className="font-mono-num text-slate-200 mt-0.5">{apiMode ? tgt.accessMethod : `${tgt.samplingHz} Hz`}</div>
                     </div>
                     <div>
-                      <div className="text-slate-500">控制归属</div>
-                      <div className="font-mono text-slate-300 truncate mt-0.5">{tgt.controlOwner || '空闲'}</div>
+                      <div className="text-slate-500">{apiMode ? '当前任务' : '控制归属'}</div>
+                      <div className="font-mono text-slate-300 truncate mt-0.5">{(apiMode ? tgt.activeRunId : tgt.controlOwner) || '空闲'}</div>
                     </div>
                     <div className="col-span-2">
-                      <div className="text-slate-500">可读写部件</div>
-                      <div className="font-mono text-cyan-200/90 mt-0.5">{tgt.rwParts.join(' · ')}</div>
+                      <div className="text-slate-500">{apiMode ? '支持部件' : '可读写部件'}</div>
+                      <div className="font-mono break-words text-cyan-200/90 mt-0.5">{tgt.rwParts.join(' · ')}</div>
                     </div>
                     <div className="col-span-2">
                       <div className="text-slate-500">支持回放模式</div>
                       <div className="text-slate-200 mt-0.5">
-                        {tgt.supportedModes.map((m) => MODE_LABELS[m]).join(' / ')}
+                        {tgt.supportedModes.map((m) => apiMode && m === 'hardware_replay' ? '回环回放' : MODE_LABELS[m]).join(' / ')}
                       </div>
                     </div>
                     <div>
                       <div className="text-slate-500">最近更新</div>
                       <div className="font-mono-num text-[11px] text-slate-400 mt-0.5">
-                        {tgt.lastUpdatedAt.slice(11)}
+                        {apiMode ? tgt.lastUpdatedAt : tgt.lastUpdatedAt.slice(11)}
                       </div>
                     </div>
                   </div>
@@ -274,7 +318,7 @@ export const TargetsEnvPage: React.FC = () => {
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      {!tgt.connected ? (
+                      {!apiMode && (!tgt.connected ? (
                         <button
                           disabled={tgt.disabled || sessionRole === 'observer'}
                           onClick={() => {
@@ -295,26 +339,34 @@ export const TargetsEnvPage: React.FC = () => {
                         >
                           断开连接
                         </button>
-                      )}
+                      ))}
 
-                      <button
-                        disabled={tgt.disabled || sessionRole === 'observer'}
-                        onClick={() => setCaptureTarget(tgt)}
+                      {(!apiMode || isMockTarget(tgt.id) || tgt.id === LOOPBACK_TARGET) && <button
+                        disabled={tgt.disabled || sessionRole === 'observer' || (apiMode && !!tgt.activeRunId)}
+                        onClick={() => {
+                          if (apiMode) {
+                            const channels = tgt.captureChannels || [];
+                            setCapChannels(tgt.id === LOOPBACK_TARGET ? channels.filter(channel =>
+                              ['observed.torso', 'observed.arm_left', 'observed.arm_right', 'observed.gripper_left', 'observed.gripper_right'].includes(channel)
+                            ) : channels);
+                          }
+                          setCaptureTarget(tgt);
+                        }}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-cyan-400/30 bg-cyan-500/10 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-40 whitespace-nowrap"
                       >
                         <Radio className="w-3.5 h-3.5" />
                         只读录制
-                      </button>
+                      </button>}
                     </div>
 
                     <div className="flex items-center gap-3">
-                      <button
+                      {!apiMode && <button
                         onClick={() => toggleTargetDisabled(tgt.id)}
                         disabled={sessionRole === 'observer'}
                         className="text-xs text-slate-400 hover:text-white disabled:opacity-40"
                       >
                         {tgt.disabled ? '启用' : '停用'}
-                      </button>
+                      </button>}
                       <button
                         onClick={() => navigate({ page: 'workbench', workbenchSource: { targetId: tgt.id } })}
                         className="px-3 py-2 rounded-lg border border-white/12 text-xs text-slate-200 hover:bg-white/[0.06] whitespace-nowrap"
@@ -337,7 +389,7 @@ export const TargetsEnvPage: React.FC = () => {
                   直观比对各目标的部件读写权限与支持的回放模式，避免误下发不兼容轨迹。
                 </p>
               </div>
-              <span className="font-mono text-[11px] text-cyan-300/80">底盘与左臂默认隔离</span>
+              <span className="font-mono text-[11px] text-cyan-300/80">{apiMode ? '仅离线目标' : '底盘与左臂默认隔离'}</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-center">
@@ -349,7 +401,7 @@ export const TargetsEnvPage: React.FC = () => {
                     <th className="px-3 py-3 font-medium">cloth_mesh</th>
                     <th className="px-3 py-3 font-medium">姿态复现</th>
                     <th className="px-3 py-3 font-medium">物理重算</th>
-                    <th className="px-3 py-3 font-medium">真机回放</th>
+                    <th className="px-3 py-3 font-medium">{apiMode ? '回环回放' : '真机回放'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06]">
@@ -405,14 +457,15 @@ export const TargetsEnvPage: React.FC = () => {
                 <div className="text-xs font-mono text-[#64D2FF] font-medium">Isaac Sim · libuipc · XT 碰撞几何</div>
                 <h2 className="font-display text-xl font-semibold text-white">组合仿真求解器与插件注册表</h2>
                 <p className="text-xs text-white/80 leading-relaxed">
-                  统一管理各求解组件版本与可用性。切换 libuipc 状态后，下方依赖拓扑与回放工作台会立即同步重算兼容性。
+                  {apiMode ? '组件由后端注册。可复查本机依赖，选择已登记的可选组件并保存新环境修订。' :
+                    '统一管理各求解组件版本与可用性。切换 libuipc 状态后，下方依赖拓扑与回放工作台会立即同步重算兼容性。'}
                 </p>
               </div>
             </div>
           </SpotlightFrame>
 
           {/* Live Simulation Dependency Graph */}
-          <SpotlightFrame accent="cyan" className="p-5 space-y-3">
+          {!apiMode && <SpotlightFrame accent="cyan" className="p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-white">实时仿真求解链路</h3>
               <span className="text-[11px] text-slate-400">切换表格中组件可用性可即时观察链路变化</span>
@@ -458,7 +511,7 @@ export const TargetsEnvPage: React.FC = () => {
                 ];
               })()}
             />
-          </SpotlightFrame>
+          </SpotlightFrame>}
 
           <SpotlightFrame accent="blue" className="overflow-hidden">
             <div className="overflow-x-auto">
@@ -475,7 +528,7 @@ export const TargetsEnvPage: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-white/[0.06]">
                   {components.map((c) => (
-                    <tr key={c.id} className={!c.available ? 'bg-rose-500/[0.06]' : 'hover:bg-white/[0.02]'}>
+                    <tr key={c.id} data-component-id={c.id} className={!c.available ? 'bg-rose-500/[0.06]' : 'hover:bg-white/[0.02]'}>
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-2 font-medium text-white">
                           <Wrench className="w-3.5 h-3.5 text-cyan-400" />
@@ -486,7 +539,7 @@ export const TargetsEnvPage: React.FC = () => {
                       </td>
                       <td className="px-5 py-3.5 font-mono-num">
                         <div className="text-slate-200">{c.version}</div>
-                        <div className="text-[10px] text-slate-500">要求 {c.requiredVersion}</div>
+                        <div className="text-[10px] text-slate-500">{apiMode ? '契约' : '要求'} {c.requiredVersion}</div>
                       </td>
                       <td className="px-5 py-3.5 font-mono text-[11px] text-slate-400">{c.location}</td>
                       <td className="px-5 py-3.5 font-mono text-[10px] text-slate-400">
@@ -501,13 +554,14 @@ export const TargetsEnvPage: React.FC = () => {
                       </td>
                       <td className="px-5 py-3.5 text-right space-x-2 whitespace-nowrap">
                         <button
+                          disabled={apiMode && sessionRole === 'observer'}
                           onClick={() => probeComponent(c.id)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/15 text-slate-200 hover:bg-white/[0.06]"
                         >
                           <RefreshCw className="w-3 h-3" />
                           复查
                         </button>
-                        <button
+                        {!apiMode && <button
                           disabled={sessionRole === 'observer'}
                           onClick={() => toggleComponentAvailability(c.id)}
                           className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium disabled:opacity-40 ${
@@ -517,7 +571,7 @@ export const TargetsEnvPage: React.FC = () => {
                           }`}
                         >
                           {c.available ? '模拟缺失' : '恢复可用'}
-                        </button>
+                        </button>}
                       </td>
                     </tr>
                   ))}
@@ -533,21 +587,27 @@ export const TargetsEnvPage: React.FC = () => {
                   <div className="font-display font-semibold text-white text-sm">
                     {env.name} <span className="font-mono text-cyan-300/80 ml-1">{env.version}</span>
                   </div>
-                  <button
+                  {(!apiMode || env.id !== 'mock_env_v1') && <button data-environment-id={env.id}
                     disabled={sessionRole === 'observer'}
-                    onClick={() =>
+                    onClick={() => {
+                      if (apiMode) {
+                        setParent(env);
+                        setEnvironmentName(env.name);
+                        setExtraComponents([]);
+                        return;
+                      }
                       saveEnvironmentRevision({
                         name: env.name,
                         version: `${env.version}.${Math.floor(Math.random() * 9 + 1)}`,
                         scene: env.scene,
                         description: `派生自 ${env.id}`,
                         componentIds: env.componentIds,
-                      })
-                    }
+                      });
+                    }}
                     className="text-cyan-300 hover:underline disabled:opacity-40"
                   >
                     保存新修订
-                  </button>
+                  </button>}
                 </div>
                 <div className="font-mono text-[11px] text-slate-400">{env.scene}</div>
                 <p className="text-slate-300/90 leading-relaxed">{env.description}</p>
@@ -557,6 +617,30 @@ export const TargetsEnvPage: React.FC = () => {
               </SpotlightFrame>
             ))}
           </div>
+        </div>
+      )}
+
+      {parent && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <form onSubmit={handleSaveEnvironment} className="glass-panel rounded-2xl w-full max-w-md p-6 space-y-4 text-xs text-slate-200">
+            <h2 className="font-display text-base font-semibold">保存环境修订</h2>
+            <p className="text-slate-400 break-all">父修订 {parent.id} · {parent.componentIds.join(' → ')}</p>
+            <label className="block">环境名称
+              <input className="studio-input w-full mt-2 px-3 py-2 rounded-lg" maxLength={160} required
+                value={environmentName} onChange={e => setEnvironmentName(e.target.value)} />
+            </label>
+            {components.filter(c => c.optional && !parent.componentIds.includes(c.id)).map(c => (
+              <label key={c.id} className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={extraComponents.includes(c.id)}
+                  onChange={e => setExtraComponents(e.target.checked ? [...extraComponents, c.id] : extraComponents.filter(id => id !== c.id))} />
+                添加可选组件 {c.name} · {c.outputs.join(', ')}
+              </label>
+            ))}
+            <div className="flex justify-end gap-3">
+              <button type="button" disabled={submitting} onClick={() => setParent(null)}>取消</button>
+              <button type="submit" disabled={submitting || !environmentName.trim()} className="btn-primary-glow px-4 py-2 rounded-lg">确认保存</button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -649,15 +733,16 @@ export const TargetsEnvPage: React.FC = () => {
           <div className="glass-panel rounded-2xl w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between">
               <h2 className="font-display text-base font-semibold text-white">只读录制 · {captureTarget.alias}</h2>
-              <button onClick={() => setCaptureTarget(null)} className="text-slate-400 hover:text-white">
+              <button disabled={submitting} onClick={() => setCaptureTarget(null)} className="text-slate-400 hover:text-white">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleStartCapture} className="p-6 space-y-4 text-xs">
-              <p className="text-slate-400">只读采集不会产生任何运动输出，刷新页面后仍可找回进行中的录制。</p>
+            <form onSubmit={handleStartCapture} className="max-h-[75vh] overflow-y-auto p-6 space-y-4 text-xs">
+              <p className="text-slate-400">{apiMode ? '使用隔离回环生成合成记录。录制自动结束，无控制指令发出。' :
+                '只读采集不会产生任何运动输出，刷新页面后仍可找回进行中的录制。'}</p>
               <div className="space-y-2">
                 <div className="font-medium text-slate-200">选择通道</div>
-                {['arm.observed', 'gripper.observed', 'palm.pose'].map((ch) => (
+                {(apiMode ? captureTarget.captureChannels ?? [] : ['arm.observed', 'gripper.observed', 'palm.pose']).map((ch) => (
                   <label key={ch} className="flex items-center gap-2 text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -673,7 +758,7 @@ export const TargetsEnvPage: React.FC = () => {
                   </label>
                 ))}
               </div>
-              <div>
+              {!apiMode && <div>
                 <label className="block font-medium text-slate-200 mb-1.5">录制说明</label>
                 <input
                   value={capNotes}
@@ -681,17 +766,18 @@ export const TargetsEnvPage: React.FC = () => {
                   placeholder="例如：真机捡包布示教录制"
                   className="studio-input w-full px-3 py-2 rounded-lg"
                 />
-              </div>
+              </div>}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={() => setCaptureTarget(null)}
                   className="px-4 py-2 rounded-lg border border-white/15 text-slate-300"
                 >
                   取消
                 </button>
-                <button type="submit" className="btn-primary-glow px-4 py-2 rounded-lg font-medium">
-                  开始只读录制
+                <button type="submit" disabled={submitting || !capChannels.length || sessionRole === 'observer'} className="btn-primary-glow px-4 py-2 rounded-lg font-medium disabled:opacity-40">
+                  {submitting ? '正在启动…' : '开始只读录制'}
                 </button>
               </div>
             </form>

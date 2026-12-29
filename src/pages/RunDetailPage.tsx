@@ -32,10 +32,27 @@ import { SimPipelineGraph, SpotlightFrame } from '../components/CreativeWidgets'
 import { HardwareMonitorPanel } from '../components/HardwareMonitorPanel';
 import { MODE_LABELS } from '../data/seed';
 import { useApp } from '../store/AppContext';
-import { TaskEffect } from '../types/domain';
+import { RunRecord, TaskEffect } from '../types/domain';
+import { activeRun, API_MODE_LABELS, reviewSource } from '../api/review';
+import { RunComparison, RunExport, RunLineage, RunSamples } from '../components/RunReview';
+import { SIMULATION_TARGET, LOOPBACK_TARGET, isMockTarget } from '../api/plans';
 
 export const RunDetailPage: React.FC = () => {
+  const { route, runs, navigate, apiMode } = useApp();
+  const run = runs.find(r => r.id === route.runId) ?? (apiMode ? undefined : runs[0]);
+  if (!run) return (
+    <div className="glass-panel rounded-2xl p-6 text-sm space-y-4">
+      <h1>当前列表中没有这条运行记录</h1>
+      <p className="font-mono break-all text-slate-400">{route.runId}</p>
+      <button className="text-cyan-300 hover:underline" onClick={() => navigate({ page: 'runs' })}>返回列表</button>
+    </div>
+  );
+  return <RunDetail key={run.id + (route.compareRunId ?? '')} run={run} />;
+};
+
+function RunDetail({ run }: { run: RunRecord }) {
   const {
+    apiMode,
     route,
     navigate,
     runs,
@@ -55,21 +72,24 @@ export const RunDetailPage: React.FC = () => {
   } = useApp();
   const isLight = theme === 'light';
 
-  const run = runs.find((r) => r.id === route.runId) || runs[0];
   const [tab, setTab] = useState<'overview' | 'compare' | 'annotate'>(
     route.compareRunId ? 'compare' : 'overview'
   );
   const [compareId, setCompareId] = useState<string>(
-    route.compareRunId || runs.find((r) => r.id !== run.id)?.id || ''
+    apiMode ? '' : route.compareRunId || runs.find((r) => r.id !== run.id)?.id || ''
   );
   const [compareChannel, setCompareChannel] = useState('right_shoulder_roll');
   const [alignBy, setAlignBy] = useState<'time' | 'phase'>('time');
   const [recompFriction, setRecompFriction] = useState('0.75');
+  const [clothOffset, setClothOffset] = useState('0.0005');
+  const [recomputing, setRecomputing] = useState(false);
 
   const [annLift, setAnnLift] = useState<TaskEffect>('unknown');
   const [annHold, setAnnHold] = useState<TaskEffect>('unknown');
   const [annRelease, setAnnRelease] = useState<TaskEffect>('unknown');
-  const [annOverall, setAnnOverall] = useState<TaskEffect>('success');
+  const [annOverall, setAnnOverall] = useState<TaskEffect>(apiMode ? 'unknown' : 'success');
+  const [annPhase, setAnnPhase] = useState('');
+  const [saving, setSaving] = useState(false);
   const [annNote, setAnnNote] = useState('');
   const [annEvidence, setAnnEvidence] = useState('');
 
@@ -79,7 +99,7 @@ export const RunDetailPage: React.FC = () => {
   const primaryEp =
     episodes.find((e) => e.id === run.outputs[0]?.episodeId) ||
     episodes.find((e) => e.id === run.episodeId) ||
-    episodes[0];
+    (apiMode ? undefined : episodes[0]);
   const secondaryEp = compareRun
     ? episodes.find((e) => e.id === compareRun.outputs[0]?.episodeId) ||
       episodes.find((e) => e.id === compareRun.episodeId) ||
@@ -87,7 +107,7 @@ export const RunDetailPage: React.FC = () => {
     : null;
 
   const comparisonData = useMemo(() => {
-    if (!primaryEp || !secondaryEp) return [];
+    if (apiMode || !primaryEp || !secondaryEp) return [];
     const len = Math.min(primaryEp.samples.length, secondaryEp.samples.length);
     const rows = [];
     for (let i = 0; i < len; i++) {
@@ -103,7 +123,7 @@ export const RunDetailPage: React.FC = () => {
       });
     }
     return rows;
-  }, [primaryEp, secondaryEp, compareChannel]);
+  }, [primaryEp, secondaryEp, compareChannel, apiMode]);
 
   const compareMetrics = useMemo(() => {
     const valid = comparisonData.filter((d) => d.diff !== null) as { diff: number }[];
@@ -130,21 +150,52 @@ export const RunDetailPage: React.FC = () => {
     notify(`已导出 ${run.id} 报告与事件记录`, 'success');
   };
 
-  const handleSaveAnnotation = (e: React.FormEvent) => {
+  const handleSaveAnnotation = async (e: React.FormEvent) => {
     e.preventDefault();
-    addRunAnnotation(run.id, {
-      lift: annLift,
-      hold: annHold,
-      release: annRelease,
-      overall: annOverall,
-      note: annNote,
-      evidence: annEvidence,
-    });
-    setAnnNote('');
-    setAnnEvidence('');
+    if (saving || sessionRole === 'observer') return;
+    setSaving(true);
+    try {
+      const saved = await addRunAnnotation(run.id, {
+        ...(apiMode && { phase: annPhase || null }),
+        lift: annLift, hold: annHold, release: annRelease,
+        overall: annOverall, note: annNote, evidence: annEvidence,
+      });
+      if (apiMode && !saved) return;
+      setAnnNote('');
+      setAnnEvidence('');
+      if (apiMode) setAnnOverall('unknown');
+    } catch (err) {
+      notify('标注提交失败 · ' + String(err), 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const isSim = run.mode === 'physics_replay' || run.mode === 'pose_replay';
+  const nextSource = apiMode ? reviewSource(run, isSim ? 'command' : 'observed') : undefined;
+  const simulation = run.targetId === SIMULATION_TARGET && isSim && run.kind === 'replay';
+  const loopback = run.synthetic && (isMockTarget(run.targetId) || run.targetId === LOOPBACK_TARGET);
+  const allow = (action: string) => apiMode
+    ? (loopback || simulation) && run.allowedActions?.includes(action)
+    : run.status === 'running';
+  const canRecompute = apiMode && simulation && ['completed', 'failed'].includes(run.status)
+    && run.steps.some(step => step.stepId === 'contact');
+
+  async function recompute() {
+    if (recomputing || sessionRole !== 'operator') return;
+    const value = apiMode ? Number(clothOffset) : Number(recompFriction) || 0.75;
+    if (apiMode && (!canRecompute || !clothOffset.trim() || !Number.isFinite(value))) return;
+    setRecomputing(true);
+    try {
+      const created = await recomputeFailedStep(run.id, value);
+      if (created) navigate({ page: 'run_detail', runId: created.id });
+    } catch (err) {
+      notify('重算请求失败 · ' + String(err), 'error');
+    } finally {
+      setRecomputing(false);
+    }
+  }
+
   const pct =
     run.plannedCount > 0 ? Math.min(100, Math.round((run.submittedCount / run.plannedCount) * 100)) : 0;
 
@@ -152,7 +203,7 @@ export const RunDetailPage: React.FC = () => {
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-start gap-3.5">
+        <div className="flex items-start gap-3.5 min-w-0 flex-wrap">
           <button
             onClick={() => navigate({ page: 'runs' })}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-white/[0.03] text-xs text-slate-300 hover:bg-white/[0.08] mt-0.5"
@@ -162,7 +213,7 @@ export const RunDetailPage: React.FC = () => {
           </button>
           <div>
             <div className="flex items-center gap-3 flex-wrap">
-              <h1 className="font-mono text-2xl font-semibold text-white">{run.id}</h1>
+              <h1 className="font-mono text-lg sm:text-2xl font-semibold text-white break-all">{run.id}</h1>
               <StatusBadge status={run.status} />
               <DeviceResultBadge result={run.deviceResult} />
               <EffectBadge effect={run.taskEffect} />
@@ -170,13 +221,15 @@ export const RunDetailPage: React.FC = () => {
             </div>
             <div className="text-xs text-slate-400 mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
               <span>{skill?.name || (run.kind === 'capture' ? '只读采集' : '未关联技能')}</span>
-              {run.revisionVersion && <span className="font-mono">· 修订 {run.revisionVersion}</span>}
+              {(run.revisionVersion || run.revisionId) &&
+                <span className="font-mono break-all">· 修订 {run.revisionVersion || run.revisionId}</span>}
               <span>· {run.targetAlias}</span>
-              {run.mode && <span>· {MODE_LABELS[run.mode]}</span>}
+              {run.mode && <span>· {(apiMode ? API_MODE_LABELS : MODE_LABELS)[run.mode]}</span>}
+              {apiMode && run.synthetic && <span className="text-cyan-300">合成回环</span>}
               {run.parentRunId && (
                 <button
                   onClick={() => navigate({ page: 'run_detail', runId: run.parentRunId! })}
-                  className="font-mono text-cyan-300 hover:underline"
+                  className="font-mono text-cyan-300 hover:underline break-all text-left"
                 >
                   · 上游 {run.parentRunId}
                 </button>
@@ -186,7 +239,7 @@ export const RunDetailPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {run.status === 'running' && run.kind === 'replay' && (
+          {allow('cancel') && run.kind === 'replay' && (
             <button
               disabled={sessionRole === 'observer'}
               onClick={() => requestCancelRun(run.id)}
@@ -196,7 +249,7 @@ export const RunDetailPage: React.FC = () => {
               请求停止
             </button>
           )}
-          {run.status === 'cancel_requested' && (
+          {!apiMode && run.status === 'cancel_requested' && (
             <button
               disabled={sessionRole === 'observer'}
               onClick={() => confirmCancelRun(run.id)}
@@ -205,7 +258,7 @@ export const RunDetailPage: React.FC = () => {
               确认执行端已停机
             </button>
           )}
-          {run.kind === 'capture' && run.status === 'running' && (
+          {run.kind === 'capture' && allow('finish-recording') && (
             <button
               disabled={sessionRole === 'observer'}
               onClick={() => finishRecordingRun(run.id)}
@@ -215,13 +268,18 @@ export const RunDetailPage: React.FC = () => {
               结束录制
             </button>
           )}
-          <button
+          {apiMode ? <>
+            {run.targetId === 'isaac_e4_xt' && run.mode === 'physics_replay' && nextSource &&
+              run.archiveCompleteness === 'complete' && run.status === 'completed' && <RunExport run={run} bridge />}
+            {run.outputs.length > 0 && <RunExport run={run} archive />}
+            <RunExport run={run} />
+          </> : <button
             onClick={handleExport}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.04] text-xs font-medium text-slate-200 hover:bg-white/[0.09]"
           >
             <Download className="w-3.5 h-3.5" />
             导出 JSON
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -232,7 +290,7 @@ export const RunDetailPage: React.FC = () => {
         </div>
       )}
 
-      {!run.streamConnected && (
+      {!run.streamConnected && (!apiMode || activeRun(run)) && (
         <div className="bg-amber-500/10 border border-amber-400/30 rounded-xl px-4 py-3 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
@@ -247,8 +305,7 @@ export const RunDetailPage: React.FC = () => {
         </div>
       )}
 
-      {/* Real-time D3 Hardware Performance Monitoring Panel (always visible at top of Run Detail) */}
-      <HardwareMonitorPanel run={run} episode={primaryEp} isLight={isLight} />
+      {!apiMode && primaryEp && <HardwareMonitorPanel run={run} episode={primaryEp} isLight={isLight} />}
 
       {/* Progress & Bidirectional loop CTA */}
       <SpotlightFrame chamfer accent={run.status === 'failed' ? 'rose' : run.status === 'completed' ? 'emerald' : 'cyan'}>
@@ -258,11 +315,12 @@ export const RunDetailPage: React.FC = () => {
             <span className="text-slate-200 font-medium font-mono-num">
               {run.kind === 'capture'
                 ? `已采集 ${run.recordedSamples ?? 0} 帧 · ${run.durationSec.toFixed(1)} s`
+                : apiMode && !run.plannedCount ? '尚无计划发送量'
                 : `发送进度 ${run.submittedCount} / ${run.plannedCount} (${pct}%)`}
             </span>
             <span className="font-mono text-[11px] text-slate-500">seq #{run.lastSeq}</span>
           </div>
-          {run.kind === 'replay' && (
+          {run.kind === 'replay' && (!apiMode || run.plannedCount > 0) && (
             <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
@@ -281,7 +339,16 @@ export const RunDetailPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {isSim && run.outputs.some((o) => o.role === 'command') && (
+          {nextSource && (
+            <button
+              onClick={() => navigate({ page: 'workbench', workbenchSource: nextSource })}
+              className="btn-primary-glow inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium"
+            >
+              {isSim ? '用指令轨创建模拟回放计划' : '用反馈轨创建姿态复现计划'}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {!apiMode && isSim && run.outputs.some((o) => o.role === 'command') && (
             <button
               onClick={() =>
                 navigate({
@@ -303,7 +370,7 @@ export const RunDetailPage: React.FC = () => {
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
-          {!isSim && (
+          {!apiMode && !isSim && (
             <button
               onClick={() =>
                 navigate({
@@ -330,7 +397,7 @@ export const RunDetailPage: React.FC = () => {
 
       {/* Tabs */}
       <div className="flex items-center justify-between flex-wrap gap-3">
-        <div className="apple-segmented inline-flex items-center text-[12px] font-medium shrink-0">
+        <div className="apple-segmented inline-flex items-center text-[12px] font-medium max-w-full overflow-x-auto">
           <button
             onClick={() => setTab('overview')}
             className={`px-4 py-1.5 rounded-[7px] transition-all whitespace-nowrap ${
@@ -350,7 +417,7 @@ export const RunDetailPage: React.FC = () => {
             }`}
           >
             <GitCompare className="w-3.5 h-3.5" />
-            两轮对比
+            {apiMode ? '复盘与对比' : '两轮对比'}
           </button>
           <button
             onClick={() => setTab('annotate')}
@@ -364,7 +431,7 @@ export const RunDetailPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        {!apiMode && <div className="flex items-center gap-2 text-xs">
           <button
             onClick={() => simulateDisconnectRun(run.id)}
             className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.05]"
@@ -377,12 +444,13 @@ export const RunDetailPage: React.FC = () => {
           >
             模拟重复事件
           </button>
-        </div>
+        </div>}
       </div>
 
       {tab === 'overview' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 space-y-6">
+            {apiMode && <RunSamples run={run} />}
             {run.simMetrics && (
               <div className="glass-panel rounded-2xl grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07]">
                 {[
@@ -413,7 +481,7 @@ export const RunDetailPage: React.FC = () => {
                   nodes={run.steps.map((st) => ({
                     id: st.stepId,
                     label: st.name,
-                    sub: `v${st.solverVersion}`,
+                    sub: st.solverVersion ? 'v' + st.solverVersion : st.componentId,
                     status:
                       st.status === 'failed'
                         ? 'failed'
@@ -428,18 +496,21 @@ export const RunDetailPage: React.FC = () => {
                 />
                 <div className="divide-y divide-white/[0.06]">
                   {run.steps.map((st) => (
-                    <div key={st.stepId} className="py-3.5 text-xs space-y-1.5">
+                    <div key={st.stepId} className="py-3.5 text-xs space-y-1.5 break-all">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 font-medium text-white">
                           {st.status === 'completed' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
                           {st.status === 'failed' && <AlertTriangle className="w-4 h-4 text-rose-400" />}
                           <span>{st.name}</span>
-                          <span className="font-mono text-[10px] text-slate-500">v{st.solverVersion}</span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {apiMode && st.componentId} {st.solverVersion && 'v' + st.solverVersion}
+                          </span>
                         </div>
                         <span className={`font-mono text-[11px] ${st.origin === 'reused' ? 'text-indigo-300' : 'text-cyan-300'}`}>
-                          {st.origin === 'reused' ? '复用上游' : '本轮求解'}
+                          {st.origin === 'reused' ? '复用上游' : st.origin === 'imported' ? '导入' : '本轮求解'}
                         </span>
                       </div>
+                      {apiMode && <div className="text-slate-400">状态 · {st.status} · {Math.round(st.progress * 100)}%</div>}
                       <div className="text-slate-400">输入：{st.inputSummary}</div>
                       <div className="text-slate-300">输出：{st.outputSummary}</div>
                       {st.failureReason && (
@@ -451,28 +522,27 @@ export const RunDetailPage: React.FC = () => {
                   ))}
                 </div>
 
-                {run.status === 'failed' && (
+                {(canRecompute || (!apiMode && run.status === 'failed')) && (
                   <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div className="flex items-center gap-2">
-                      <span className="text-slate-300">新布料摩擦系数 (μ)：</span>
+                      <label className="text-slate-300" htmlFor="recompute-value">{apiMode ? '布料初态沿 X 轴偏移（米）' : '新布料摩擦系数 (μ)'}</label>
                       <input
+                        id="recompute-value"
                         type="number"
-                        step={0.05}
-                        value={recompFriction}
-                        onChange={(e) => setRecompFriction(e.target.value)}
+                        step={apiMode ? 'any' : 0.05}
+                        value={apiMode ? clothOffset : recompFriction}
+                        onChange={(e) => (apiMode ? setClothOffset : setRecompFriction)(e.target.value)}
                         className="studio-input w-20 px-2.5 py-1.5 font-mono-num rounded-lg"
                       />
                     </div>
                     <button
-                      disabled={sessionRole === 'observer'}
-                      onClick={() => {
-                        const created = recomputeFailedStep(run.id, Number(recompFriction) || 0.75);
-                        if (created) navigate({ page: 'run_detail', runId: created.id });
-                      }}
+                      disabled={sessionRole === 'observer' || recomputing ||
+                        (apiMode && (!clothOffset.trim() || !Number.isFinite(Number(clothOffset))))}
+                      onClick={recompute}
                       className="btn-primary-glow inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-medium disabled:opacity-40"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      重算失败步骤（复用机器人部分）
+                      {recomputing ? '正在请求重算…' : apiMode ? '从接触步骤新建仿真运行' : '重算失败步骤（复用机器人部分）'}
                     </button>
                   </div>
                 )}
@@ -482,7 +552,7 @@ export const RunDetailPage: React.FC = () => {
             <div className="glass-panel rounded-2xl p-6 space-y-3">
               <h2 className="font-display text-sm font-semibold text-white">产出轨道与可用范围</h2>
               {run.outputs.length === 0 ? (
-                <div className="text-xs text-slate-500">运行结束后生成可复用的输出轨道。</div>
+                <div className="text-xs text-slate-500">{activeRun(run) ? '运行中，等待归档。' : '没有可用的输出轨道。'}</div>
               ) : (
                 <div className="divide-y divide-white/[0.06]">
                   {run.outputs.map((o) => (
@@ -493,11 +563,17 @@ export const RunDetailPage: React.FC = () => {
                           <RoleBadge role={o.role} />
                           <CompletenessBadge completeness={o.completeness} />
                         </div>
-                        <div className="font-mono text-[10px] text-slate-500 mt-1">
+                        <div className="font-mono text-[10px] text-slate-500 mt-1 break-all">
+                          {apiMode && <div>{o.episodeId}</div>}
                           {o.trackId} · [{o.validRangeSec[0]}s, {o.validRangeSec[1]}s]
                         </div>
                         <div className="text-slate-400 mt-0.5">{o.description}</div>
                       </div>
+                      {apiMode && o.completeness === 'complete' && (o.role === 'command' || o.role === 'observed') && (
+                        <button className="text-cyan-300 hover:underline" onClick={() =>
+                          navigate({ page: 'workbench', workbenchSource: reviewSource(run, o.role === 'command' ? 'command' : 'observed', o) })
+                        }>选此轨道去工作台</button>
+                      )}
                       <button
                         onClick={() => navigate({ page: 'data_inspect', episodeId: o.episodeId })}
                         className="px-3 py-1.5 rounded-lg border border-white/15 text-slate-200 hover:bg-white/[0.06] whitespace-nowrap"
@@ -514,6 +590,7 @@ export const RunDetailPage: React.FC = () => {
           <div className="lg:col-span-5 space-y-6">
             <div className="glass-panel rounded-2xl p-6 space-y-3">
               <h2 className="font-display text-sm font-semibold text-white">事件流记录</h2>
+              {!run.events.length && <div className="text-xs text-slate-500">暂无可用事件</div>}
               <div className="max-h-[360px] overflow-y-auto divide-y divide-white/[0.06] pr-1">
                 {run.events.map((ev) => (
                   <div key={ev.seq} className="py-3 text-xs">
@@ -524,7 +601,7 @@ export const RunDetailPage: React.FC = () => {
                       <span>{ev.timestamp}</span>
                     </div>
                     <div
-                      className={`mt-1 leading-relaxed ${
+                      className={`mt-1 leading-relaxed break-words ${
                         ev.payload.severity === 'error'
                           ? 'text-rose-300'
                           : ev.payload.severity === 'warn'
@@ -539,16 +616,25 @@ export const RunDetailPage: React.FC = () => {
               </div>
             </div>
 
+            {apiMode && <RunLineage run={run} />}
             <div className="glass-panel rounded-2xl p-6 space-y-2.5 text-xs">
-              <h2 className="font-display text-sm font-semibold text-white">参数快照与写入部件</h2>
+              <h2 className="font-display text-sm font-semibold text-white">
+                {apiMode ? '参数快照与所需部件' : '参数快照与写入部件'}
+              </h2>
               <div className="flex justify-between py-2 border-b border-white/[0.06]">
-                <span className="text-slate-400">写入部件</span>
-                <span className="font-mono text-cyan-200">{run.writeParts.join(' · ') || '只读'}</span>
+                <span className="text-slate-400">{apiMode ? '所需部件' : '写入部件'}</span>
+                <span className="font-mono text-cyan-200 break-all">{run.writeParts.join(' · ') || (apiMode && run.kind === 'replay' ? '未提供' : '只读')}</span>
               </div>
+              {apiMode && run.channels.length > 0 && (
+                <div className="flex justify-between gap-2 py-2 border-b border-white/[0.06]">
+                  <span className="text-slate-400 shrink-0">运行通道</span>
+                  <span className="font-mono text-white break-all">{run.channels.join(' · ')}</span>
+                </div>
+              )}
               {Object.entries(run.paramsSnapshot).map(([k, v]) => (
                 <div key={k} className="flex justify-between py-2 border-b border-white/[0.06] last:border-b-0">
                   <span className="font-mono text-slate-400">{k}</span>
-                  <span className="font-mono-num text-white">{v ?? '未设定'}</span>
+                  <span className="font-mono-num text-white break-all">{typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '未设定')}</span>
                 </div>
               ))}
             </div>
@@ -556,7 +642,8 @@ export const RunDetailPage: React.FC = () => {
         </div>
       )}
 
-      {tab === 'compare' && (
+      {tab === 'compare' && apiMode && <RunComparison run={run} />}
+      {tab === 'compare' && !apiMode && (
         <div className="space-y-5">
           <div className="glass-panel rounded-xl p-4 flex flex-wrap items-center gap-3 text-xs">
             <span className="text-slate-400">对比轮次</span>
@@ -673,15 +760,24 @@ export const RunDetailPage: React.FC = () => {
               </p>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {[
+              {apiMode && <label className="sm:col-span-2 text-slate-400">
+                标注范围
+                <select className="studio-input w-full px-2.5 py-2 rounded-lg mt-1.5"
+                  value={annPhase} onChange={e => setAnnPhase(e.target.value)}>
+                  <option value="">整体</option>
+                  {['提起', '保持', '释放'].map(p => <option key={p}>{p}</option>)}
+                </select>
+              </label>}
+              {(apiMode ? [{ label: annPhase ? '阶段结果' : '整体结果', val: annOverall, set: setAnnOverall }] : [
                 { label: '提起阶段', val: annLift, set: setAnnLift },
                 { label: '保持阶段', val: annHold, set: setAnnHold },
                 { label: '释放阶段', val: annRelease, set: setAnnRelease },
                 { label: '整体结果', val: annOverall, set: setAnnOverall },
-              ].map((item) => (
-                <div key={item.label}>
+              ]).map((item) => (
+                <div key={item.label} className={apiMode ? 'sm:col-span-2' : undefined}>
                   <label className="text-slate-400 block mb-1.5">{item.label}</label>
                   <select
+                    aria-label={item.label}
                     value={item.val}
                     onChange={(e) => item.set(e.target.value as TaskEffect)}
                     className="studio-input w-full px-2.5 py-2 rounded-lg"
@@ -696,6 +792,7 @@ export const RunDetailPage: React.FC = () => {
             <div>
               <label className="text-slate-400 block mb-1.5">观察说明</label>
               <textarea
+                maxLength={4096}
                 rows={3}
                 value={annNote}
                 onChange={(e) => setAnnNote(e.target.value)}
@@ -708,36 +805,36 @@ export const RunDetailPage: React.FC = () => {
               <input
                 value={annEvidence}
                 onChange={(e) => setAnnEvidence(e.target.value)}
-                placeholder="例如：cam_top.mp4 @ 2.4s–6.5s"
+                placeholder={apiMode ? '已有资产 ID，多个用英文逗号分隔（选填）' : '例如：cam_top.mp4 @ 2.4s–6.5s'}
                 className="studio-input w-full px-3 py-2 rounded-lg font-mono text-[11px]"
               />
             </div>
             <button
               type="submit"
-              disabled={sessionRole === 'observer'}
+              disabled={saving || sessionRole === 'observer'}
               className="btn-primary-glow px-5 py-2.5 rounded-lg font-medium disabled:opacity-40"
             >
-              保存人工标注
+              {saving ? '正在提交…' : '保存人工标注'}
             </button>
           </form>
 
           <div className="glass-panel rounded-2xl p-6 space-y-3 text-xs">
             <h2 className="font-display text-sm font-semibold text-white">历史标注</h2>
             {run.annotations.length === 0 ? (
-              <div className="text-slate-500 py-10 text-center">暂无人工标注，当前任务效果保持未知</div>
+              <div className="text-slate-500 py-10 text-center">暂无人工标注</div>
             ) : (
               <div className="divide-y divide-white/[0.06]">
                 {run.annotations.map((a) => (
                   <div key={a.id} className="py-3.5 space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <EffectBadge effect={a.overall} />
+                      <div>{apiMode && <span>{a.phase || '整体'} · </span>}<EffectBadge effect={a.overall} /></div>
                       <span className="font-mono text-[10px] text-slate-500">{a.createdAt}</span>
                     </div>
-                    <div className="text-slate-400">
+                    {!apiMode && <div className="text-slate-400">
                       提起：{a.lift} · 保持：{a.hold} · 释放：{a.release}
-                    </div>
+                    </div>}
                     {a.note && <div className="text-slate-200 leading-relaxed">{a.note}</div>}
-                    {a.evidence && <div className="font-mono text-[11px] text-cyan-200/80">{a.evidence}</div>}
+                    {a.evidence && <div className="font-mono text-[11px] text-cyan-200/80 break-all">{a.evidence}</div>}
                     <div className="text-[10px] text-slate-500">{a.author}</div>
                   </div>
                 ))}

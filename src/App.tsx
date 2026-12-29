@@ -1,14 +1,15 @@
 import React from 'react';
 import { Layout } from './components/Layout';
-import { DataImportsPage } from './pages/DataImportsPage';
-import { DataInspectPage } from './pages/DataInspectPage';
-import { RunDetailPage } from './pages/RunDetailPage';
-import { RunsPage } from './pages/RunsPage';
-import { SkillDetailPage } from './pages/SkillDetailPage';
-import { SkillsPage } from './pages/SkillsPage';
-import { TargetsEnvPage } from './pages/TargetsEnvPage';
-import { WorkbenchPage } from './pages/WorkbenchPage';
 import { AppProvider, useApp } from './store/AppContext';
+import { SkillsPage } from './pages/SkillsPage';
+
+const DataImportsPage = React.lazy(() => import('./pages/DataImportsPage').then(m => ({ default: m.DataImportsPage })));
+const DataInspectPage = React.lazy(() => import('./pages/DataInspectPage').then(m => ({ default: m.DataInspectPage })));
+const RunDetailPage = React.lazy(() => import('./pages/RunDetailPage').then(m => ({ default: m.RunDetailPage })));
+const RunsPage = React.lazy(() => import('./pages/RunsPage').then(m => ({ default: m.RunsPage })));
+const SkillDetailPage = React.lazy(() => import('./pages/SkillDetailPage').then(m => ({ default: m.SkillDetailPage })));
+const TargetsEnvPage = React.lazy(() => import('./pages/TargetsEnvPage').then(m => ({ default: m.TargetsEnvPage })));
+const WorkbenchPage = React.lazy(() => import('./pages/WorkbenchPage').then(m => ({ default: m.WorkbenchPage })));
 
 const RouterView: React.FC = () => {
   const { route } = useApp();
@@ -17,7 +18,7 @@ const RouterView: React.FC = () => {
     case 'skills':
       return <SkillsPage />;
     case 'skill_detail':
-      return <SkillDetailPage />;
+      return <SkillDetailPage key={route.skillId + '/' + route.revisionId} />;
     case 'data':
       return <DataImportsPage />;
     case 'data_inspect':
@@ -39,7 +40,9 @@ export const App: React.FC = () => {
   return (
     <AppProvider>
       <Layout>
-        <RouterView />
+        <React.Suspense fallback={<p role="status">正在加载页面…</p>}>
+          <RouterView />
+        </React.Suspense>
       </Layout>
     </AppProvider>
   );

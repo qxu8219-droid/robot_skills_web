@@ -1,6 +1,6 @@
 export type ReplayMode = 'pose_replay' | 'physics_replay' | 'hardware_replay';
 export type TrackRole = 'reference' | 'command' | 'observed' | 'event';
-export type SourceDomain = 'real' | 'sim' | 'paper' | 'synthetic';
+export type SourceDomain = 'real' | 'sim' | 'paper' | 'synthetic' | 'unknown';
 
 export type RunStatus =
   | 'queued'
@@ -29,6 +29,8 @@ export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipp
 export type SessionRole = 'operator' | 'observer';
 
 export interface PhaseMark {
+  // Phase arrays are replaced in full on PATCH. Keep the original precision and extension fields.
+  original?: { start_ns: string; end_ns?: string | null; [field: string]: unknown };
   id: string;
   name: string;
   startSec: number;
@@ -62,6 +64,7 @@ export interface TaskSemantics {
 }
 
 export interface SkillRevision {
+  sourceDetails?: Record<string, unknown>;
   id: string;
   skillId: string;
   version: string;
@@ -72,6 +75,7 @@ export interface SkillRevision {
   createdAt: string;
   updatedAt: string;
   isPreviewSnippet?: boolean;
+  trackIds?: string[];
   episodeId: string | null;
   environmentRevisionId: string;
   requiredComponents: string[];
@@ -168,6 +172,7 @@ export interface EpisodeTrack {
 }
 
 export interface Episode {
+  sourceDetails?: Record<string, unknown>;
   id: string;
   title: string;
   domain: SourceDomain;
@@ -191,6 +196,7 @@ export interface Episode {
 
 export interface SourceFieldInfo {
   sourceName: string;
+  trackId?: string;
   index: number;
   targetJoint: string;
   role: TrackRole;
@@ -206,7 +212,7 @@ export interface ImportRecord {
   fileName: string;
   manifestName?: string;
   fileIdentity: string; // hash
-  format: 'paper_npz' | 'xt_json' | 'r1traj' | 'mcap_r1pro' | 'isaac_bundle';
+  format: string;
   parser: string;
   parserVersion: string;
   status: 'uploading' | 'parsing' | 'needs_disambiguation' | 'ready_to_map' | 'normalized' | 'failed';
@@ -253,7 +259,8 @@ export interface MappingTemplate {
 export interface TargetDevice {
   id: string;
   alias: string;
-  type: 'r1_pro' | 'isaac_sim' | 'single_arm_test';
+  type: 'r1_pro' | 'isaac_sim' | 'single_arm_test' | 'mock';
+  captureChannels?: string[];
   endpoint: string;
   accessMethod: string;
   model: string;
@@ -317,20 +324,7 @@ export interface ExecutionPlan {
 export interface RunEvent {
   runId: string;
   seq: number;
-  type:
-    | 'run_created'
-    | 'run_started'
-    | 'step_started'
-    | 'step_progress'
-    | 'step_completed'
-    | 'step_failed'
-    | 'warning'
-    | 'cancel_requested'
-    | 'run_cancelled'
-    | 'run_completed'
-    | 'run_failed'
-    | 'recording_finished'
-    | 'annotation_added';
+  type: string;
   tNs: string;
   timestamp: string;
   payload: {
@@ -358,6 +352,7 @@ export interface RunStep {
 }
 
 export interface RunAnnotation {
+  phase?: string | null;
   id: string;
   lift: TaskEffect;
   hold: TaskEffect;
@@ -370,6 +365,8 @@ export interface RunAnnotation {
 }
 
 export interface RunRecord {
+  synthetic?: boolean;
+  allowedActions?: string[];
   id: string;
   kind: 'replay' | 'capture';
   mode?: ReplayMode;

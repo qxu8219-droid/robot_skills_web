@@ -49,6 +49,7 @@ const PAGE_TITLES: Record<AppPage, { section: string; detail?: string }> = {
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
+    apiMode,
     route,
     navigate,
     skills,
@@ -102,7 +103,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               Robot Skills
             </div>
             <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] leading-tight mt-0.5">
-              R1 Pro Studio
+              {apiMode ? '离线联调 · 真机关闭' : 'R1 Pro Studio'}
             </div>
           </div>
         </button>
@@ -191,7 +192,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </button>
           <button
             onClick={() => {
-              const targetRunId = activeRun?.id || runs[0]?.id || 'run_sim_demo';
+              const targetRunId = activeRun?.id || runs[0]?.id;
+              if (!targetRunId) return handleNav('runs');
               navigate({ page: 'run_detail', runId: targetRunId });
               setMobileMenuOpen(false);
             }}
@@ -199,7 +201,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           >
             <span className="flex items-center gap-2 truncate">
               <span className="w-1.5 h-1.5 rounded-full bg-[#0071E3] dark:bg-[#0A84FF] shrink-0" />
-              硬件性能监控
+              {apiMode ? '最近运行' : '硬件性能监控'}
             </span>
             <ChevronRight className="w-3.5 h-3.5 text-[#86868B] shrink-0" />
           </button>
@@ -266,11 +268,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </button>
 
           <button
-            onClick={() => setPrefsOpen((v) => !v)}
+            onClick={() => apiMode ? window.location.reload() : setPrefsOpen((v) => !v)}
             className="inline-flex items-center gap-1 text-[11px] text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white transition-colors whitespace-nowrap"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            控制
+            {apiMode ? '刷新数据' : '控制'}
           </button>
         </div>
 
@@ -401,7 +403,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <div className="max-w-[1320px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-[#C92A2A] dark:text-[#FF6961]">
               <span className="flex items-center gap-2">
                 <WifiOff className="w-4 h-4 shrink-0" />
-                后端服务当前不可达，浏览本地缓存仍可继续；写操作与设备控制需等待连接恢复。
+                {apiMode ? '无法确认离线后端状态。当前数据可能已过期，请先恢复连接。' : '后端服务当前不可达，浏览本地缓存仍可继续。'}
               </span>
               <button
                 onClick={() => setBackendReachable(true)}
@@ -422,7 +424,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         <footer className="px-5 sm:px-8 py-5 text-[11px] text-[#86868B] dark:text-[#6E6E73]">
           <div className="max-w-[1320px] mx-auto flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] dark:border-white/[0.06] pt-4">
             <span>Robot Skills · R1 Pro 双向回放与仿真实验工作台</span>
-            <span>本地合成演示环境</span>
+            <span>{apiMode ? '后端 0.4.0 · 仅仿真与隔离回环' : '本地合成演示环境'}</span>
           </div>
         </footer>
       </div>

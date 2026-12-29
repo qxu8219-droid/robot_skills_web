@@ -10,6 +10,7 @@ import { MetricRing, SpotlightFrame } from '../components/CreativeWidgets';
 import { MODE_LABELS } from '../data/seed';
 import { useApp } from '../store/AppContext';
 import { TaskEffect } from '../types/domain';
+import { activeRun, API_MODE_LABELS, reviewSource } from '../api/review';
 
 const DIRECTION_LABELS: Record<string, string> = {
   real_to_sim: '真机 → 仿真',
@@ -20,9 +21,11 @@ const DIRECTION_LABELS: Record<string, string> = {
 };
 
 export const RunsPage: React.FC = () => {
-  const { runs, skills, targets, navigate } = useApp();
+  const { apiMode, runs, skills, targets, navigate } = useApp();
 
+  const modes = apiMode ? API_MODE_LABELS : MODE_LABELS;
   const [query, setQuery] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
   const [skillFilter, setSkillFilter] = useState('all');
   const [targetFilter, setTargetFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState('all');
@@ -34,6 +37,7 @@ export const RunsPage: React.FC = () => {
   const groupCounts = useMemo(() => {
     const map: Record<string, number> = {};
     runs.forEach((r) => {
+      if (!r.upstreamGroupId) return;
       map[r.upstreamGroupId] = (map[r.upstreamGroupId] || 0) + 1;
     });
     return map;
@@ -41,6 +45,7 @@ export const RunsPage: React.FC = () => {
 
   const filtered = useMemo(() => {
     return runs.filter((r) => {
+      if (dateFilter && r.startedAt.slice(0, 10) !== dateFilter) return false;
       if (skillFilter !== 'all' && r.skillId !== skillFilter) return false;
       if (targetFilter !== 'all' && r.targetId !== targetFilter) return false;
       if (kindFilter !== 'all') {
@@ -51,17 +56,23 @@ export const RunsPage: React.FC = () => {
       if (effectFilter !== 'all' && r.taskEffect !== effectFilter) return false;
       if (anomalyFilter !== 'all' && r.anomalyCategory !== anomalyFilter) return false;
       if (query.trim()) {
-        const q = query.toLowerCase();
+        const q = query.trim().toLowerCase();
         return (
           r.id.toLowerCase().includes(q) ||
+          r.targetId.toLowerCase().includes(q) ||
+          r.outputs.some(o => o.episodeId.toLowerCase().includes(q)) ||
           r.targetAlias.toLowerCase().includes(q) ||
           (r.parentRunId || '').toLowerCase().includes(q) ||
-          (r.revisionVersion || '').toLowerCase().includes(q)
+          (r.revisionVersion || r.revisionId || '').toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [runs, query, skillFilter, targetFilter, kindFilter, statusFilter, effectFilter, anomalyFilter]);
+  }, [runs, query, dateFilter, skillFilter, targetFilter, kindFilter, statusFilter, effectFilter, anomalyFilter]);
+
+  const canCompare = selectedForCompare.length === 2 && selectedForCompare.every(
+    id => runs.some(r => r.id === id && (!apiMode || !activeRun(r)))
+  );
 
   const toggleCompare = (id: string) => {
     setSelectedForCompare((prev) => {
@@ -84,7 +95,7 @@ export const RunsPage: React.FC = () => {
         </div>
 
         <button
-          disabled={selectedForCompare.length !== 2}
+          disabled={!canCompare}
           onClick={() =>
             navigate({
               page: 'run_detail',
@@ -154,6 +165,11 @@ export const RunsPage: React.FC = () => {
             className="studio-input w-full pl-9 pr-3 py-2 text-sm rounded-lg"
           />
         </div>
+        {apiMode && <input
+          type="date" aria-label="运行日期" title="运行日期" value={dateFilter}
+          onChange={e => setDateFilter(e.target.value)}
+          className="studio-input px-3 py-2 text-xs rounded-lg"
+        />}
         <select
           value={skillFilter}
           onChange={(e) => setSkillFilter(e.target.value)}
@@ -185,8 +201,8 @@ export const RunsPage: React.FC = () => {
         >
           <option value="all">全部类型</option>
           <option value="physics_replay">仿真物理重算</option>
-          <option value="pose_replay">实测姿态复现</option>
-          <option value="hardware_replay">真机回放</option>
+          <option value="pose_replay">{modes.pose_replay}</option>
+          <option value="hardware_replay">{modes.hardware_replay}</option>
           <option value="capture">只读录制</option>
         </select>
         <select
@@ -195,7 +211,10 @@ export const RunsPage: React.FC = () => {
           className="studio-input px-3 py-2 text-xs rounded-lg"
         >
           <option value="all">全部状态</option>
+          <option value="queued">等待执行</option>
           <option value="running">运行中</option>
+          <option value="finishing">收尾中</option>
+          <option value="unknown">状态未知</option>
           <option value="cancel_requested">取消待确认</option>
           <option value="completed">已完成</option>
           <option value="failed">失败</option>
@@ -218,7 +237,7 @@ export const RunsPage: React.FC = () => {
         >
           <option value="all">全部异常</option>
           <option value="none">无异常</option>
-          <option value="contact_failed">接触求解失败</option>
+          {apiMode ? <option value="disconnected">结果未知</option> : <option value="contact_failed">接触求解失败</option>}
           <option value="partial_archive">部分归档</option>
           <option value="cancel_pending">取消待确认</option>
         </select>
@@ -245,7 +264,7 @@ export const RunsPage: React.FC = () => {
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="px-4 py-14 text-center text-slate-500">
-                    无匹配的运行记录
+                    {apiMode && !runs.length ? '暂无运行记录。可到回放工作台生成计划，再启动模拟回放。' : '无匹配的运行记录'}
                   </td>
                 </tr>
               ) : (
@@ -253,6 +272,7 @@ export const RunsPage: React.FC = () => {
                   const skill = skills.find((s) => s.id === r.skillId);
                   const isGrouped = (groupCounts[r.upstreamGroupId] || 0) > 1;
                   const checked = selectedForCompare.includes(r.id);
+                  const next = apiMode ? reviewSource(r, r.mode === 'physics_replay' ? 'command' : 'observed') : undefined;
                   return (
                     <tr
                       key={r.id}
@@ -262,6 +282,8 @@ export const RunsPage: React.FC = () => {
                         <input
                           type="checkbox"
                           checked={checked}
+                          aria-label={'对比 ' + r.id}
+                          disabled={apiMode && activeRun(r)}
                           onChange={() => toggleCompare(r.id)}
                           className="accent-cyan-400 cursor-pointer"
                         />
@@ -269,19 +291,19 @@ export const RunsPage: React.FC = () => {
                       <td className="px-4 py-3.5">
                         <button
                           onClick={() => navigate({ page: 'run_detail', runId: r.id })}
-                          className="font-mono font-semibold text-cyan-300 hover:underline"
+                          className="text-left font-mono font-semibold text-cyan-300 hover:underline break-all min-w-44"
                         >
                           {r.id}
                         </button>
                         <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                           <span>{skill?.name || (r.kind === 'capture' ? '只读采集' : '未关联技能')}</span>
-                          {r.revisionVersion && (
-                            <span className="font-mono text-slate-500">· {r.revisionVersion}</span>
+                          {(r.revisionVersion || r.revisionId) && (
+                            <span className="font-mono text-slate-500 break-all">· {r.revisionVersion || r.revisionId}</span>
                           )}
                           {isGrouped && <span className="text-indigo-300">· 同源对照</span>}
                         </div>
                         {r.parentRunId && (
-                          <div className="font-mono text-[10px] text-slate-500 mt-0.5">
+                          <div className="font-mono text-[10px] text-slate-500 mt-0.5 break-all">
                             上游 {r.parentRunId}
                           </div>
                         )}
@@ -289,8 +311,9 @@ export const RunsPage: React.FC = () => {
                       <td className="px-4 py-3.5">
                         <div className="text-slate-100">{r.targetAlias}</div>
                         <div className="text-[11px] text-slate-400 mt-0.5">
-                          {DIRECTION_LABELS[r.direction] || r.direction}
-                          {r.mode ? ` · ${MODE_LABELS[r.mode]}` : ''}
+                          {apiMode && r.synthetic ? (r.kind === 'capture' ? '合成录制' : '合成回环')
+                            : apiMode && r.direction === 'sim_only' ? '仿真' : DIRECTION_LABELS[r.direction] || r.direction}
+                          {r.mode ? ' · ' + modes[r.mode] : ''}
                         </div>
                       </td>
                       <td className="px-4 py-3.5 font-mono-num text-slate-200">
@@ -300,7 +323,7 @@ export const RunsPage: React.FC = () => {
                           </span>
                         ) : (
                           <span>
-                            {r.submittedCount}/{r.plannedCount}
+                            {apiMode && !r.plannedCount ? '—' : r.submittedCount + '/' + r.plannedCount}
                           </span>
                         )}
                         <div className="text-[10px] text-slate-500 mt-0.5">{r.startedAt.slice(5, 16)}</div>
@@ -319,11 +342,12 @@ export const RunsPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3.5 text-right space-x-2 whitespace-nowrap">
                         <button
-                          title="沿用参数前往回放台"
+                          title={apiMode ? (next ? '选用本轮输出前往工作台' : '暂无完整可复用的输出') : '沿用参数前往回放台'}
+                          disabled={apiMode && !next}
                           onClick={() =>
                             navigate({
                               page: 'workbench',
-                              workbenchSource: {
+                              workbenchSource: apiMode ? next : {
                                 episodeId: r.episodeId,
                                 skillId: r.skillId ?? undefined,
                                 revisionId: r.revisionId ?? undefined,
@@ -334,7 +358,7 @@ export const RunsPage: React.FC = () => {
                               },
                             })
                           }
-                          className="p-2 rounded-lg border border-white/12 text-slate-400 hover:text-white hover:bg-white/[0.06]"
+                          className="p-2 rounded-lg border border-white/12 text-slate-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-30"
                         >
                           <Sliders className="w-3.5 h-3.5" />
                         </button>
