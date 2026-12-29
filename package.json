@@ -9,7 +9,8 @@
     "lint": "tsc --noEmit",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "dev:api": "vite --mode api --host 127.0.0.1 --port 5173 --strictPort",
-    "build:api": "vite build --mode api"
+    "build:api": "vite build --mode api",
+    "test:integration": "python3 scripts/check-integration.py"
   },
   "dependencies": {
     "@types/d3": "^7.4.3",
@@ -26,6 +27,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright-core": "1.66.1",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.5"
