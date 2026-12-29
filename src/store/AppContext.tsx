@@ -88,6 +88,7 @@ export interface AppContextValue {
   route: RouteState;
   navigate: (next: RouteState) => void;
   goBack: () => void;
+  setDraftDirty: (dirty: boolean) => void;
   backendReachable: boolean;
   setBackendReachable: (v: boolean) => void;
   sessionRole: SessionRole;
@@ -288,16 +289,23 @@ function useShell(initialRoute: RouteState) {
 
   const clearToast = () => setToast(null);
 
+  // In-app page changes bypass the browser's beforeunload prompt.
+  const draftDirty = useRef(false);
+  const setDraftDirty = useCallback((dirty: boolean) => { draftDirty.current = dirty; }, []);
+  const canLeave = () => !draftDirty.current || window.confirm('放弃未保存的草稿改动？');
+
   const navigate = (next: RouteState) => {
+    if (!canLeave()) return;
     setHistory((prev) => [...prev.slice(-24), next]);
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const goBack = () => {
+    if (!canLeave()) return;
     setHistory((prev) => (prev.length > 1 ? prev.slice(0, -1) : [{ page: 'skills' }]));
   };
 
-  return { route, navigate, goBack, theme, setTheme, toggleTheme, toast, notify, clearToast, skillFilters, setSkillFilters, setHistory };
+  return { route, navigate, goBack, setDraftDirty, canLeave, theme, setTheme, toggleTheme, toast, notify, clearToast, skillFilters, setSkillFilters, setHistory };
 }
 
 function initialPage(): RouteState {
@@ -381,7 +389,7 @@ function ApiProvider({children}: {children: React.ReactNode}) {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [connection]);
 
-  const retry = () => setConnection('loading');
+  const retry = () => { if (shell.canLeave()) setConnection('loading'); };
   if (connection !== 'ready') return (
     <main className="min-h-screen studio-canvas grid place-items-center">
       <section className="glass-panel rounded-2xl p-8 max-w-lg space-y-4">
@@ -422,7 +430,7 @@ const DemoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   const [idempotencyMap, setIdempotencyMap] = useState<Record<string, string>>(initial.idempotencyMap);
   const [sessionRole, setSessionRole] = useState<SessionRole>(initial.sessionRole);
   const [backendReachable, setBackendReachable] = useState(true);
-  const { route, navigate, goBack, theme, setTheme, toggleTheme, toast, notify, clearToast, skillFilters, setSkillFilters, setHistory } =
+  const { route, navigate, goBack, setDraftDirty, theme, setTheme, toggleTheme, toast, notify, clearToast, skillFilters, setSkillFilters, setHistory } =
     useShell({ page: 'run_detail', runId: 'run_sim_demo' });
 
   // Persist state (never stores passwords — R1 Pro password is never kept in state)
@@ -1795,6 +1803,7 @@ const DemoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
         route,
         navigate,
         goBack,
+        setDraftDirty,
         backendReachable,
         setBackendReachable,
         sessionRole,

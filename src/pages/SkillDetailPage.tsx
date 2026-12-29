@@ -19,6 +19,7 @@ export const SkillDetailPage: React.FC = () => {
     apiMode,
     route,
     navigate,
+    setDraftDirty,
     skills,
     episodes,
     environments,
@@ -40,10 +41,14 @@ export const SkillDetailPage: React.FC = () => {
   const dirty = Object.keys(edit).length > 0;
   useEffect(() => {
     if (!dirty) return;
+    setDraftDirty(true);
     const beforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', beforeUnload);
-    return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [dirty]);
+    return () => {
+      setDraftDirty(false);
+      window.removeEventListener('beforeunload', beforeUnload);
+    };
+  }, [dirty, setDraftDirty]);
 
   const base = skill?.revisions.find(r => r.id === (selectedRevId || skill.activeRevisionId));
   if (!skill || !base) return (
@@ -119,7 +124,7 @@ export const SkillDetailPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
           <button
-            onClick={() => (!dirty || window.confirm('放弃未保存的草稿改动？')) && navigate({ page: 'skills' })}
+            onClick={() => navigate({ page: 'skills' })}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-white/[0.03] text-xs text-slate-300 hover:bg-white/[0.08]"
           >
             <ArrowLeft className="w-3.5 h-3.5" />

@@ -95,6 +95,13 @@ try {
   assert.equal(draft.episode_id, episode);
   await page.getByRole('heading', {name, exact:true}).waitFor();
   await page.locator('textarea').fill('首版 · 已核对轨道');
+  // Sidebar navigation doesn't fire beforeunload. Cancelling must preserve the current draft.
+  const leaving = page.waitForEvent('dialog', { timeout: 3000 }).then(async dialog => {
+    assert.equal(dialog.type(), 'confirm');
+    await dialog.dismiss();
+  });
+  await Promise.all([leaving, button('回放工作台').click()]);
+  assert.equal(await page.locator('textarea').inputValue(), '首版 · 已核对轨道');
   const published = await action('POST', /\/publish$/, () => click('发布并锁定'));
   assert.equal(published.status, 'published');
   assert.equal(published.notes, '首版 · 已核对轨道');

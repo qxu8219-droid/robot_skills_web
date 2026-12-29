@@ -18,7 +18,7 @@ const RouterView: React.FC = () => {
     case 'skills':
       return <SkillsPage />;
     case 'skill_detail':
-      return <SkillDetailPage />;
+      return <SkillDetailPage key={route.skillId + '/' + route.revisionId} />;
     case 'data':
       return <DataImportsPage />;
     case 'data_inspect':

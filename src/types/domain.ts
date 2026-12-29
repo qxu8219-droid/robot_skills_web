@@ -29,6 +29,8 @@ export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipp
 export type SessionRole = 'operator' | 'observer';
 
 export interface PhaseMark {
+  // Phase arrays are replaced in full on PATCH. Keep the original precision and extension fields.
+  original?: { start_ns: string; end_ns?: string | null; [field: string]: unknown };
   id: string;
   name: string;
   startSec: number;

@@ -169,7 +169,7 @@ export function fromRevision(r: RevisionView, episodes: Episode[]): SkillRevisio
     modelProfile: r.robot_profile.model ?? ep?.robotCandidate ?? '', toolRequirements: [],
     durationSec: ep?.durationSec ?? 0, source: ep?.domain ?? 'unknown',
     phases: r.phases.map((phase, i) => ({
-      id: String(i), name: phase.name, note: phase.note, startSec: seconds(phase.start_ns), endSec: seconds(phase.end_ns ?? phase.start_ns),
+      original: phase, id: String(i), name: phase.name, note: phase.note, startSec: seconds(phase.start_ns), endSec: seconds(phase.end_ns ?? phase.start_ns),
     })),
     parameters: Object.entries(r.parameters).flatMap(([key, value]) =>
       typeof value === 'number' || typeof value === 'string' || value === null

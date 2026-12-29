@@ -78,7 +78,12 @@ function revisionPatch(change: Partial<SkillRevision>) {
     // Never reuse track IDs after switching the episode.
     track_ids: change.episodeId === undefined ? undefined : [],
     environment_revision_id: change.environmentRevisionId === '' ? null : change.environmentRevisionId,
-    phases: change.phases?.map(p => ({ name: p.name, note: p.note, start_ns: ns(p.startSec), end_ns: ns(p.endSec) })),
+    phases: change.phases?.map(({original, name, note, startSec, endSec}) => ({
+      ...original, name, note,
+      start_ns: original && Number(original.start_ns) / 1e9 === startSec ? original.start_ns : ns(startSec),
+      end_ns: original && Number(original.end_ns ?? original.start_ns) / 1e9 === endSec
+        ? original.end_ns : ns(endSec),
+    })),
     parameters: change.parameters && Object.fromEntries(change.parameters.map(p => [p.key, p.defaultValue])),
     semantics: change.semantics,
   };

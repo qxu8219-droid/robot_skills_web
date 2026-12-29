@@ -157,7 +157,12 @@ try {
     const { post } = await import('/src/api/client.ts');
     const skill = await post('/skills', { name });
     return post('/skills/' + skill.skill_id + '/revisions', {
-      episode_id, semantics: {
+      episode_id,
+      phases: [
+        { name: '初始标记', start_ns: '7', end_ns: null, origin: { kind: 'fixture' } },
+        { name: '测试区间', start_ns: '8', end_ns: '101', channel: 'observed' },
+      ],
+      semantics: {
         intent: 'pick',
         transforms: [{ parent: 'base', child: 'tool', source: 'manual', translation_m: [0.01, 0.02, 0.03] }],
         anchors: [{ frame: 'cloth', source: 'manual', mesh_version: 1, face: 12, weights: [0.25,0.5,0.25] }],
@@ -172,6 +177,7 @@ try {
   assert.match(calibration, /translation_m/);
   assert.match(calibration, /weights/);
   const field = label => page.getByText(label, {exact: true}).locator('..').locator('input');
+  await page.locator('input[value="初始标记"]').fill('改名标记');
   await field('操作对象').fill('布料');
   await field('参考坐标系').fill('base');
   await field('右工具中心点 (TCP)').fill('tool');
@@ -181,6 +187,7 @@ try {
   await click('发布并锁定');
   const published = await (await response).json();
   assert.equal(published.status, 'published');
+  assert.deepEqual(published.phases, [{ ...draft.phases[0], name: '改名标记' }, draft.phases[1]]);
   assert.deepEqual(published.semantics.transforms, draft.semantics.transforms);
   assert.deepEqual(published.semantics.anchors, draft.semantics.anchors);
   assert.equal(published.semantics.graspAnchor, 'cloth:12');
