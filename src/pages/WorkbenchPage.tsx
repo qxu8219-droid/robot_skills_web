@@ -87,11 +87,7 @@ export const WorkbenchPage: React.FC = () => {
     : 'env_pick_cloth_v2');
   const [clothInit, setClothInit] = useState('tabletop_square_32cm_flat');
   const [scenario, setScenario] = useState<Scenario>('normal');
-  const [rightClose, setRightClose] = useState(String(src?.params?.right_close ?? 20));
-  const [endTime, setEndTime] = useState(String(src?.params?.end_s ?? 22.1));
-  const [offset, setOffset] = useState(String(src?.params?.cloth_offset_m ?? 0));
-  const [palmSource, setPalmSource] = useState(String(src?.params?.palm_source ?? 'reference'));
-  const [driveEpisode, setDriveEpisode] = useState(String(src?.params?.drive_episode_id ?? ''));
+  const [overrides, setOverrides] = useState<ExecutionPlan['params']>(src?.params ?? {});
   const [busy, setBusy] = useState<'plan' | 'start' | null>(null);
 
   const selectedEpisode = episodes.find(e => e.id === episodeId);
@@ -105,6 +101,16 @@ export const WorkbenchPage: React.FC = () => {
   const loopback = apiMode && targetId === LOOPBACK_TARGET;
   const contact = simulation && environments.some(e => e.id === envId && e.componentIds.includes('libuipc'));
   const selectedRevision = skills.find(s => s.id === skillId)?.revisions.find(r => r.id === revisionId);
+  // Only this run's explicit inputs take precedence over the selected revision.
+  const defaults = selectedRevision?.status === 'published' ? selectedRevision.parameters : [];
+  const param = (key: string, fallback: number | string) =>
+    String(overrides[key] ?? defaults.find(p => p.key === key && p.group === 'plan')?.defaultValue ?? fallback);
+  const changeParam = (key: string, value: string) => setOverrides(prev => ({ ...prev, [key]: value }));
+  const rightClose = param('right_close', 20);
+  const endTime = param('end_s', 22.1);
+  const offset = param('cloth_offset_m', 0);
+  const palmSource = param('palm_source', 'reference');
+  const driveEpisode = param('drive_episode_id', '');
 
   const [paramDuration, setParamDuration] = useState<string>(
     String(src?.params?.duration_sec ?? ep.durationSec)
@@ -165,7 +171,6 @@ export const WorkbenchPage: React.FC = () => {
     setParentRunId(selected?.parentRunId ?? null);
     if (apiMode) {
       setTrackIds(matchingTracks(selected?.tracks ?? [], mode, targetId));
-      setDriveEpisode('');
     }
     markStale();
   }
@@ -211,8 +216,9 @@ export const WorkbenchPage: React.FC = () => {
         params.end_s = Number(endTime);
         params.cloth_offset_m = Number(offset);
         params.palm_source = palmSource;
-        if (driveEpisode) params.drive_episode_id = driveEpisode;
-      } else if (!simulation && src?.params) {
+        // Explicit null clears an inherited drive episode when the user chooses the input trajectory.
+        params.drive_episode_id = driveEpisode || null;
+      } else if (!simulation && src?.params && (src.revisionId ?? '') === revisionId) {
         Object.assign(params, src.params);
       }
       const plan = await generatePlan({
@@ -411,9 +417,11 @@ export const WorkbenchPage: React.FC = () => {
                   aria-label="标准轨迹" value={episodeId}
                   onChange={(e) => {
                     changeSource(e.target.value);
+                    if (apiMode) changeParam('drive_episode_id', '');
                     if (apiMode && !e.target.value) {
                       setSkillId('');
                       setRevisionId('');
+                      setOverrides({});
                     }
                   }}
                   className="studio-input w-full px-3.5 py-2.5 rounded-[10px] text-[13px]"
@@ -436,6 +444,7 @@ export const WorkbenchPage: React.FC = () => {
                     const [sid, rid] = e.target.value.split('::');
                     setSkillId(sid);
                     setRevisionId(rid);
+                    if (apiMode) setOverrides({});
                     if (apiMode && rid) {
                       const rev = skills.find(s => s.id === sid)?.revisions.find(r => r.id === rid);
                       if (rev?.episodeId) {
@@ -667,26 +676,26 @@ export const WorkbenchPage: React.FC = () => {
                 </label>}
                 {loopback && <label>合成右爪闭合目标（0–79）
                   <input className="studio-input w-full mt-2 p-2 rounded-lg" type="number" min={0} max={79} step={1}
-                    value={rightClose} onChange={e => setRightClose(e.target.value)} />
+                    value={rightClose} onChange={e => changeParam('right_close', e.target.value)} />
                 </label>}
                 {contact && <>
                   <p className="sm:col-span-2 text-[12px] text-[#86868B]">接触计算从 22 秒开始。默认仅计算至 22.1 秒，用于短窗联调。完整捡布轨迹需覆盖至 67.06 秒。</p>
                   <label>接触结束时间（秒）
                     <input className="studio-input w-full mt-2 p-2 rounded-lg" type="number" min={22.02} max={67.06} step={0.005}
-                      value={endTime} onChange={e => setEndTime(e.target.value)} />
+                      value={endTime} onChange={e => changeParam('end_s', e.target.value)} />
                   </label>
                   <label>布料初态偏移（米）
                     <input className="studio-input w-full mt-2 p-2 rounded-lg" type="number" step={0.0005}
-                      value={offset} onChange={e => setOffset(e.target.value)} />
+                      value={offset} onChange={e => changeParam('cloth_offset_m', e.target.value)} />
                   </label>
                   <label>掌轨来源
-                    <select className="studio-input w-full mt-2 p-2 rounded-lg" value={palmSource} onChange={e => setPalmSource(e.target.value)}>
+                    <select className="studio-input w-full mt-2 p-2 rounded-lg" value={palmSource} onChange={e => changeParam('palm_source', e.target.value)}>
                       <option value="reference">正解参考</option>
                       <option value="observed">Isaac 读回</option>
                     </select>
                   </label>
                   <label>XT 驱动策略
-                    <select className="studio-input w-full mt-2 p-2 rounded-lg" value={driveEpisode} onChange={e => setDriveEpisode(e.target.value)}>
+                    <select className="studio-input w-full mt-2 p-2 rounded-lg" value={driveEpisode} onChange={e => changeParam('drive_episode_id', e.target.value)}>
                       <option value="">与输入轨迹相同</option>
                       {episodes.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
                     </select>

@@ -10,6 +10,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH 
 try {
   const page = await browser.newPage({viewport: {width: 1440, height: 1000}});
   page.setDefaultTimeout(15000);
+  await page.routeWebSocket('**/*', () => {});
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   const button = name => page.getByRole('button', { name, exact: typeof name === 'string' });
@@ -150,6 +151,68 @@ try {
   console.log(available('isaac') && !available('libuipc') ? 'C11 · 缺少接触求解器时姿态复现计划仍可用' :
     'C11 · 仅验证当前依赖状态。完整用例需要 Isaac 可用且 libuipc 不可用。',
     { pose: pose.status, contact: contact.status, missing: contact.missing_dependencies, capture: loop.run_id });
+
+  // Only create test revisions in the disposable, empty skill library. Never start a replay.
+  assert(local(api) && status.mode === 'offline' && loop.synthetic && both.synthetic);
+  assert.equal((await get('/skills')).items.length, 0, 'Use the isolated check-integration.py runner');
+  const fixture = async (path, data = {}) => {
+    const result = await page.request.post(api.origin + '/api/v1' + path, { data, maxRedirects: 0 });
+    assert(result.ok(), path + ' ' + await result.text());
+    return result.json();
+  };
+  const skill = await fixture('/skills', {name: 'P06 合成参数回归'});
+  async function publish(parameters) {
+    const draft = await fixture('/skills/' + skill.skill_id + '/revisions', {
+      episode_id: loop.outputs[0].episode_id, environment_revision_id: 'xt_cloth_v1', parameters,
+    });
+    return fixture('/revisions/' + draft.revision_id + '/publish');
+  }
+  const first = await publish({end_s: 67.06, palm_source: 'observed', cloth_offset_m: 0.001,
+    right_close: 0, drive_episode_id: both.episode_id});
+  const second = await publish({end_s: 23, right_close: 31});
+  const revisionKey = rev => skill.skill_id + '::' + rev.revision_id;
+  const endTime = page.getByLabel('接触结束时间（秒）');
+  async function checkInputs(end, offset, palm, drive) {
+    assert.equal(await endTime.inputValue(), String(end));
+    assert.equal(await page.getByLabel('布料初态偏移（米）').inputValue(), String(offset));
+    assert.equal(await page.getByLabel('掌轨来源').inputValue(), palm);
+    assert.equal(await page.getByLabel('XT 驱动策略').inputValue(), drive);
+  }
+  async function checkPlan(rev, params) {
+    const posted = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/v1/plans'));
+    const saved = await plan();
+    const request = (await posted).postDataJSON();
+    assert.equal(request.revision_id, rev.revision_id);
+    assert.deepEqual(request.params, params);
+    assert.deepEqual(saved.params, params);
+  }
+  await page.goto(web.href);
+  await select('选用修订 ' + skill.name).selectOption(first.revision_id);
+  await button('回放').click();
+  await checkInputs(67.06, 0.001, 'observed', both.episode_id);
+  await checkPlan(first, {end_s: 67.06, cloth_offset_m: 0.001, palm_source: 'observed', drive_episode_id: both.episode_id});
+  await endTime.fill('24');
+  await page.getByLabel('XT 驱动策略').selectOption('');
+  assert(await button('启动一次运行').isDisabled());
+  await checkPlan(first, {end_s: 24, cloth_offset_m: 0.001, palm_source: 'observed', drive_episode_id: null});
+  await select('技能与修订').selectOption(revisionKey(second));
+  await checkInputs(23, 0, 'reference', '');
+  await checkPlan(second, {end_s: 23, cloth_offset_m: 0, palm_source: 'reference', drive_episode_id: null});
+  await select('技能与修订').selectOption('::');
+  await checkInputs(22.1, 0, 'reference', '');
+  await page.goto(web.href);
+  await select('选用修订 ' + skill.name).selectOption(first.revision_id);
+  await button('详情').click();
+  await button('送入回放工作台').click();
+  await checkInputs(67.06, 0.001, 'observed', both.episode_id);
+  await select('目标设备').selectOption('r1_loopback');
+  const close = page.getByLabel(/合成右爪闭合目标/);
+  assert.equal(await close.inputValue(), '0');
+  await close.fill('7');
+  await select('技能与修订').selectOption(revisionKey(second));
+  assert.equal(await close.inputValue(), '31');
+  assert.deepEqual((await get('/revisions/' + first.revision_id)).parameters, first.parameters);
+  console.log('P01/P02 → P06 · 修订默认值、本轮覆盖、切换修订和计划参数验证通过');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
