@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -12,10 +12,11 @@ import {
 import { DomainBadge, EffectBadge, StatusBadge } from '../components/Badges';
 import { SpotlightFrame } from '../components/CreativeWidgets';
 import { useApp } from '../store/AppContext';
-import { PhaseMark } from '../types/domain';
+import { PhaseMark, SkillRevision } from '../types/domain';
 
 export const SkillDetailPage: React.FC = () => {
   const {
+    apiMode,
     route,
     navigate,
     skills,
@@ -24,29 +25,55 @@ export const SkillDetailPage: React.FC = () => {
     components,
     runs,
     deriveRevision,
-    updateDraftRevision,
+    updateDraftRevision: persist,
     publishRevision,
     sessionRole,
     notify,
   } = useApp();
 
-  const skill = skills.find((s) => s.id === route.skillId) || skills[0];
-  const [selectedRevId, setSelectedRevId] = useState(route.revisionId || skill.activeRevisionId);
-  const [compareRevId, setCompareRevId] = useState<string>('');
+  const skill = skills.find((s) => s.id === route.skillId) ?? (!route.skillId ? skills[0] : undefined);
+  const [selectedRevId, setSelectedRevId] = useState(route.revisionId);
+  const [compareRevId, setCompareRevId] = useState('');
   const [newPhaseName, setNewPhaseName] = useState('');
+  const [edit, setEdit] = useState<Partial<SkillRevision>>({});
+  const [saving, setSaving] = useState(false);
+  const dirty = Object.keys(edit).length > 0;
+  useEffect(() => {
+    if (!dirty) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, [dirty]);
 
-  const rev = useMemo(
-    () => skill.revisions.find((r) => r.id === selectedRevId) || skill.revisions[0],
-    [skill, selectedRevId]
+  const base = skill?.revisions.find(r => r.id === (selectedRevId || skill.activeRevisionId));
+  if (!skill || !base) return (
+    <div className="glass-panel p-6">未找到指定技能或修订。
+      <button className="text-cyan-300" onClick={() => navigate({ page: 'skills' })}>返回技能库</button>
+    </div>
   );
-
-  const isLocked = rev.status === 'published' || sessionRole === 'observer';
+  const rev = {...base, ...edit};
+  const isLocked = saving || rev.status === 'published' || sessionRole === 'observer' || (apiMode && skill.archived);
+  const updateDraftRevision = (skillId: string, id: string, changes: Partial<SkillRevision>) => {
+    if (!apiMode) return persist(skillId, id, changes);
+    setEdit(prev => ({ ...prev, ...changes }));
+  };
+  const save = async () => {
+    if (!dirty) return true;
+    setSaving(true);
+    try {
+      const result = await persist(skill.id, rev.id, edit);
+      if (result) setEdit({});
+      return result;
+    } finally {
+      setSaving(false);
+    }
+  };
   const env = environments.find((e) => e.id === rev.environmentRevisionId);
   const relatedRuns = runs.filter((r) => r.skillId === skill.id);
   const compareRev = skill.revisions.find((r) => r.id === compareRevId);
 
-  const handleDerive = () => {
-    const derived = deriveRevision(skill.id, rev.id);
+  const handleDerive = async () => {
+    const derived = await deriveRevision(skill.id, rev.id);
     if (derived) setSelectedRevId(derived.id);
   };
 
@@ -60,7 +87,7 @@ export const SkillDetailPage: React.FC = () => {
     };
     updateDraftRevision(skill.id, rev.id, { phases: [...rev.phases, next] });
     setNewPhaseName('');
-    notify('已添加阶段标记（不改动原始采样点）', 'info');
+    if (!apiMode) notify('已添加阶段标记（不改动原始采样点）', 'info');
   };
 
   const handleUpdatePhase = (id: string, patch: Partial<PhaseMark>) => {
@@ -92,7 +119,7 @@ export const SkillDetailPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
           <button
-            onClick={() => navigate({ page: 'skills' })}
+            onClick={() => (!dirty || window.confirm('放弃未保存的草稿改动？')) && navigate({ page: 'skills' })}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-white/[0.03] text-xs text-slate-300 hover:bg-white/[0.08]"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -113,9 +140,14 @@ export const SkillDetailPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {apiMode && dirty && (
+            <button disabled={isLocked} className="btn-primary-glow rounded-lg px-3 py-2 text-xs" onClick={save}>
+              {saving ? '正在保存…' : '保存草稿'}
+            </button>
+          )}
           <button
             onClick={handleDerive}
-            disabled={sessionRole === 'observer'}
+            disabled={sessionRole === 'observer' || (apiMode && (skill.archived || rev.status !== 'published'))}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.04] text-xs font-medium text-slate-200 hover:bg-white/[0.09] disabled:opacity-40"
           >
             <GitBranch className="w-3.5 h-3.5" />
@@ -123,8 +155,9 @@ export const SkillDetailPage: React.FC = () => {
           </button>
           {rev.status === 'draft' && (
             <button
-              onClick={() => publishRevision(skill.id, rev.id)}
-              disabled={sessionRole === 'observer'}
+              onClick={async () => { if (await save()) publishRevision(skill.id, rev.id); }}
+              disabled={isLocked || (apiMode && !rev.episodeId)}
+              title={apiMode && !rev.episodeId ? '请先关联标准轨迹' : undefined}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-medium hover:bg-emerald-500/30 disabled:opacity-40"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
@@ -132,13 +165,16 @@ export const SkillDetailPage: React.FC = () => {
             </button>
           )}
           <button
+            disabled={apiMode && (rev.status !== 'published' || !rev.episodeId)}
+            title={apiMode && rev.status === 'draft' ? '请先发布修订' : undefined}
             onClick={() =>
               navigate({
                 page: 'workbench',
                 workbenchSource: {
                   skillId: skill.id,
                   revisionId: rev.id,
-                  episodeId: rev.episodeId ?? episodes[0].id,
+                  trackIds: rev.trackIds,
+                  episodeId: rev.episodeId ?? (apiMode ? undefined : episodes[0]?.id),
                 },
               })
             }
@@ -157,7 +193,7 @@ export const SkillDetailPage: React.FC = () => {
           {skill.revisions.map((r) => (
             <button
               key={r.id}
-              onClick={() => setSelectedRevId(r.id)}
+              onClick={async () => { if (await save()) setSelectedRevId(r.id); }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition-colors ${
                 r.id === rev.id
                   ? 'bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 font-medium'
@@ -273,7 +309,7 @@ export const SkillDetailPage: React.FC = () => {
                     <option value="">未关联</option>
                     {episodes.map((ep) => (
                       <option key={ep.id} value={ep.id}>
-                        {ep.title}
+                        {ep.title}{apiMode && ' · ' + ep.id.slice(0, 11)}
                       </option>
                     ))}
                   </select>
@@ -308,7 +344,7 @@ export const SkillDetailPage: React.FC = () => {
                 <h2 className="font-display text-sm font-semibold text-white">阶段时间轴</h2>
                 <p className="text-xs text-slate-400 mt-0.5">编辑阶段标记不会改变原始轨迹采样点</p>
               </div>
-              <span className="text-xs font-mono-num text-cyan-300">总时长 {rev.durationSec.toFixed(1)} s</span>
+              <span className="text-xs font-mono-num text-cyan-300">总时长 {apiMode ? rev.durationSec : rev.durationSec.toFixed(1)} s</span>
             </div>
 
             <div className="h-10 rounded-lg overflow-hidden flex border border-slate-900/10 dark:border-white/10 bg-slate-100 dark:bg-slate-950/60">
@@ -490,6 +526,7 @@ export const SkillDetailPage: React.FC = () => {
               onChange={(e) => updateDraftRevision(skill.id, rev.id, { environmentRevisionId: e.target.value })}
               className="studio-input w-full px-3 py-2 text-xs rounded-lg"
             >
+              {apiMode && <option value="">未指定</option>}
               {environments.map((e) => (
                 <option key={e.id} value={e.id}>
                   {e.name} ({e.version})
@@ -498,6 +535,9 @@ export const SkillDetailPage: React.FC = () => {
             </select>
             {env && <div className="text-[11px] font-mono text-slate-500">{env.scene}</div>}
             <div className="divide-y divide-white/[0.06] pt-1">
+              {apiMode && rev.requiredCapabilities.length > 0 && (
+                <div className="py-2 text-xs">所需能力 · {rev.requiredCapabilities.join(' / ')}</div>
+              )}
               {rev.requiredComponents.map((cid) => {
                 const comp = components.find((c) => c.id === cid);
                 const ok = comp?.available ?? false;
@@ -518,8 +558,14 @@ export const SkillDetailPage: React.FC = () => {
 
           <div className="glass-panel rounded-2xl p-6 space-y-3">
             <h2 className="font-display text-sm font-semibold text-white">任务语义记录</h2>
+            {apiMode && rev.sourceDetails && (
+              <details className="text-xs text-slate-300">
+                <summary className="cursor-pointer">查看已保存的机器人、工具、坐标变换与抓点标定</summary>
+                <pre className="mt-2 max-h-64 overflow-auto">{JSON.stringify(rev.sourceDetails, null, 2)}</pre>
+              </details>
+            )}
             <p className="text-[11px] text-slate-400">
-              仅保存意图、工具与抓点坐标语义，未知项保留为空。
+              {apiMode ? '下方可补充文字说明，已保存的标定数据请展开上方明细查看。' : '仅保存意图、工具与抓点坐标语义，未知项保留为空。'}
             </p>
             <div className="space-y-2.5 text-xs">
               {(
@@ -538,7 +584,7 @@ export const SkillDetailPage: React.FC = () => {
                   <input
                     disabled={isLocked}
                     value={rev.semantics[field] ?? ''}
-                    placeholder="未知 / 未标定"
+                    placeholder={apiMode ? '未填写说明' : '未知 / 未标定'}
                     onChange={(e) =>
                       updateDraftRevision(skill.id, rev.id, {
                         semantics: { ...rev.semantics, [field]: e.target.value || null },

@@ -21,6 +21,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { download, job } from '../api/client';
+import type { LibraryImport, LibraryEpisode } from '../api/libraryAdapters';
+import { ClothPreview } from '../components/ClothPreview';
+import { TrackPreview } from './TrackPreview';
 import { DomainBadge, RoleBadge } from '../components/Badges';
 import { JointAngleDial, SpotlightFrame } from '../components/CreativeWidgets';
 import { RobotCanvasPreview } from '../components/RobotCanvasPreview';
@@ -40,6 +44,7 @@ const LINE_COLORS = ['#0071E3', '#5E5CE6', '#34C759', '#FF9500', '#FF3B30'];
 
 export const DataInspectPage: React.FC = () => {
   const {
+    apiMode,
     route,
     navigate,
     imports,
@@ -60,8 +65,51 @@ export const DataInspectPage: React.FC = () => {
   const ep = useMemo(() => {
     if (route.episodeId) return episodes.find((e) => e.id === route.episodeId);
     if (imp?.normalizedEpisodeId) return episodes.find((e) => e.id === imp.normalizedEpisodeId);
-    return episodes[0];
-  }, [route.episodeId, imp, episodes]);
+    return apiMode ? undefined : episodes[0];
+  }, [route.episodeId, imp, episodes, apiMode]);
+
+  const inspection = apiMode ? imp as LibraryImport | undefined : undefined;
+  const report = apiMode ? (ep as LibraryEpisode | undefined)?.report : undefined;
+  const [importer, setImporter] = useState('');
+  const [options, setOptions] = useState('');
+  const [mappingId, setMappingId] = useState('');
+  const [converting, setConverting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const availableSkills = skills.filter(s => !s.archived);
+  const needsSelection = Boolean(inspection?.rawFields);
+
+  const normalize = async () => {
+    if (!imp) return;
+    setConverting(true);
+    try {
+      const parsed: unknown = options.trim() ? JSON.parse(options) : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('导入选项必须是 JSON 对象');
+      const normalized = await normalizeImport(imp.id, apiMode ? {
+        importer_id: importer || undefined,
+        options: options.trim() ? parsed as Record<string, unknown> : undefined,
+        mapping_id: mappingId || undefined,
+      } : undefined);
+      if (normalized) navigate({ page: 'data_inspect', importId: imp.id, episodeId: normalized.id });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const exportPackage = async () => {
+    if (!ep) return;
+    setExporting(true);
+    try {
+      const result = await job<{asset_id: string}>('/exports', { episode_id: ep.id });
+      await download('/assets/' + result.asset_id + '/content', ep.id + '.zip');
+      notify('标准轨迹包已导出', 'success');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const [selectedJoints, setSelectedJoints] = useState<string[]>([
     'right_shoulder_roll',
@@ -73,7 +121,7 @@ export const DataInspectPage: React.FC = () => {
   const [previewSpeed, setPreviewSpeed] = useState(1);
   const [showCloth, setShowCloth] = useState(true);
   const [tplName, setTplName] = useState('');
-  const [linkSkillId, setLinkSkillId] = useState(skills[0]?.id || '');
+  const [linkSkillId, setLinkSkillId] = useState(availableSkills[0]?.id || '');
 
   const samples = ep?.samples ?? [];
   const currentSample = samples[Math.min(frameIdx, Math.max(0, samples.length - 1))];
@@ -106,6 +154,10 @@ export const DataInspectPage: React.FC = () => {
 
   const handleApplyTemplate = (tplId: string) => {
     if (!imp || sessionRole === 'observer') return;
+    if (apiMode) {
+      setMappingId(tplId);
+      return;
+    }
     const tpl = mappings.find((m) => m.id === tplId);
     if (!tpl) return;
     const next = imp.fields.map((f, idx) => {
@@ -122,7 +174,7 @@ export const DataInspectPage: React.FC = () => {
     const payload = {
       episodeId: ep?.id,
       importId: imp?.id,
-      conversionReport: imp?.conversionReport,
+      conversionReport: report ?? imp?.conversionReport,
       tracks: ep?.tracks,
       exportedAt: new Date().toISOString(),
     };
@@ -163,7 +215,14 @@ export const DataInspectPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {apiMode && ep && (
+            <button disabled={sessionRole === 'observer' || exporting} onClick={exportPackage}
+              className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200 disabled:opacity-40">
+              {exporting ? '正在导出…' : '导出标准轨迹包'}
+            </button>
+          )}
           <button
+            disabled={apiMode && !ep}
             onClick={handleExportReport}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.04] text-xs font-medium text-slate-200 hover:bg-white/[0.09]"
           >
@@ -172,17 +231,12 @@ export const DataInspectPage: React.FC = () => {
           </button>
           {imp && (
             <button
-              disabled={sessionRole === 'observer'}
-              onClick={() => {
-                const normalized = normalizeImport(imp.id);
-                if (normalized) {
-                  navigate({ page: 'data_inspect', importId: imp.id, episodeId: normalized.id });
-                }
-              }}
+              disabled={sessionRole === 'observer' || converting || imp.status === 'failed' || imp.status === 'parsing' || (needsSelection && !importer)}
+              onClick={normalize}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-medium hover:bg-emerald-500/30 disabled:opacity-40"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              确认归一化
+              {converting ? '正在归一化…' : '确认归一化'}
             </button>
           )}
           {ep && (
@@ -202,8 +256,35 @@ export const DataInspectPage: React.FC = () => {
         </div>
       </div>
 
+      {apiMode && !imp && !ep && <p>未找到该导入记录或标准轨迹。</p>}
+      {apiMode && imp?.errorReason && <p className="text-rose-300">{imp.errorReason}</p>}
+      {needsSelection && inspection && (
+        <div className="glass-panel rounded-2xl p-6 space-y-3 text-xs">
+          <h2 className="font-display text-sm font-semibold text-white">确认导入器与轨道含义</h2>
+          {inspection.candidates.length === 0 ? (
+            <p className="text-amber-300">未识别文件格式，请检查文件并在导入页选择对应解析器。</p>
+          ) : <>
+            <select className="studio-input rounded-lg p-2" value={importer} aria-label="确认导入器"
+              onChange={e => { setImporter(e.target.value); setOptions(''); }}>
+              <option value="">选择导入器…</option>
+              {inspection.candidates.map(id => <option key={id}>{id}</option>)}
+            </select>
+            {importer === 'generic_npz' && (
+              <label className="block">字段映射选项（JSON）。按原始文件确认时间、列名、单位、来源域和角色。
+                <textarea className="studio-input mt-2 w-full p-2 font-mono" rows={4}
+                  placeholder='{"time_field":"t","time_unit":"s","value_field":"q","names_field":"names","units":"rad","source_domain":"synthetic","role":"observed","track_id":"observed.joints"}'
+                  value={options} onChange={e => setOptions(e.target.value)} />
+              </label>
+            )}
+            <pre className="max-h-60 overflow-auto">{JSON.stringify(inspection.rawFields, null, 2)}</pre>
+          </>}
+        </div>
+      )}
+      {apiMode && ep && <TrackPreview key={ep.id} episode={ep} />}
+      {apiMode && ep && ep.clothDataMode !== 'none' && <ClothPreview key={'mesh-' + ep.id} episodeId={ep.id} />}
+
       {/* Preview Split */}
-      {ep && (
+      {ep && !apiMode && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
             <SpotlightFrame chamfer accent="cyan" className="lg:col-span-5">
@@ -429,7 +510,7 @@ export const DataInspectPage: React.FC = () => {
       )}
 
       {/* Field Mapping Table */}
-      {imp && (
+      {imp && (!apiMode || imp.fields.length > 0) && (
         <div className="glass-panel rounded-2xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -441,9 +522,10 @@ export const DataInspectPage: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               <select
                 onChange={(e) => {
-                  if (e.target.value) handleApplyTemplate(e.target.value);
-                  e.target.value = '';
+                  if (apiMode || e.target.value) handleApplyTemplate(e.target.value);
+                  if (!apiMode) e.target.value = '';
                 }}
+                aria-label="映射模板"
                 defaultValue=""
                 className="studio-input px-2.5 py-1.5 text-xs rounded-lg"
               >
@@ -461,7 +543,7 @@ export const DataInspectPage: React.FC = () => {
                 className="studio-input px-2.5 py-1.5 text-xs rounded-lg w-32"
               />
               <button
-                disabled={!tplName.trim() || sessionRole === 'observer'}
+                disabled={Boolean(mappingId) || !tplName.trim() || sessionRole === 'observer'}
                 onClick={() => {
                   saveMappingTemplate({
                     name: tplName.trim(),
@@ -476,17 +558,23 @@ export const DataInspectPage: React.FC = () => {
                 <Save className="w-3.5 h-3.5" />
                 保存模板
               </button>
-              <button
+              {!apiMode && <button
                 disabled={sessionRole === 'observer'}
                 onClick={() => notify('已按当前映射重新解析预览（原文件保持只读）', 'info')}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-white/15 text-xs text-slate-200 hover:bg-white/[0.06]"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 重解析
-              </button>
+              </button>}
             </div>
           </div>
 
+          {mappingId && (
+            <details className="text-xs text-slate-300">
+              <summary>归一化将使用所选模板，展开核对模板内容</summary>
+              <pre className="max-h-64 overflow-auto">{mappings.find(m => m.id === mappingId)?.description}</pre>
+            </details>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="text-slate-400 border-b border-white/[0.08]">
@@ -497,17 +585,23 @@ export const DataInspectPage: React.FC = () => {
                   <th className="px-3 py-2.5 font-medium">轨道角色</th>
                   <th className="px-3 py-2.5 font-medium">单位</th>
                   <th className="px-3 py-2.5 font-medium">转换</th>
-                  <th className="px-3 py-2.5 font-medium">缺失</th>
+                  <th className="px-3 py-2.5 font-medium">{apiMode ? '预览缺失' : '缺失'}</th>
                   <th className="px-3 py-2.5 font-medium">样本预览</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.05]">
                 {imp.fields.map((f, idx) => (
-                  <tr key={f.sourceName}>
+                  <tr key={JSON.stringify([f.trackId, f.sourceName])}>
                     <td className="px-3 py-2.5 font-mono-num text-slate-500">#{f.index}</td>
-                    <td className="px-3 py-2.5 font-mono text-white">{f.sourceName}</td>
+                    <td className="px-3 py-2.5 font-mono text-white">{f.trackId && <div className="text-slate-400">{f.trackId}</div>}{f.sourceName}</td>
                     <td className="px-3 py-2.5">
-                      <select
+                      {apiMode ? <input
+                        aria-label={'目标通道 ' + f.trackId + ' ' + f.sourceName}
+                        disabled={Boolean(mappingId) || sessionRole === 'observer'}
+                        value={f.targetJoint}
+                        onChange={e => handleFieldChange(idx, {targetJoint: e.target.value})}
+                        className="studio-input px-2 py-1 rounded-md font-mono text-[11px]"
+                      /> : <select
                         disabled={sessionRole === 'observer'}
                         value={f.targetJoint}
                         onChange={(e) => handleFieldChange(idx, { targetJoint: e.target.value, conversion: 'exact' })}
@@ -518,11 +612,11 @@ export const DataInspectPage: React.FC = () => {
                             {jk}
                           </option>
                         ))}
-                      </select>
+                      </select>}
                     </td>
                     <td className="px-3 py-2.5">
                       <select
-                        disabled={sessionRole === 'observer'}
+                        disabled={apiMode || sessionRole === 'observer'}
                         value={f.role}
                         onChange={(e) => handleFieldChange(idx, { role: e.target.value as TrackRole })}
                         className="studio-input px-2 py-1 rounded-md text-[11px]"
@@ -534,7 +628,12 @@ export const DataInspectPage: React.FC = () => {
                       </select>
                     </td>
                     <td className="px-3 py-2.5 font-mono text-slate-300">
-                      {f.sourceUnit} → {f.unit}
+                      {f.sourceUnit} → {apiMode ? <input
+                        disabled={Boolean(mappingId) || sessionRole === 'observer'}
+                        aria-label={'目标单位 ' + f.trackId + ' ' + f.sourceName}
+                        value={f.unit} className="studio-input rounded-md w-16 p-1"
+                        onChange={e => handleFieldChange(idx, {unit: e.target.value, conversion: e.target.value === f.sourceUnit ? 'exact' : 'unit_scale'})}
+                      /> : f.unit}
                     </td>
                     <td className="px-3 py-2.5">
                       <span
@@ -559,7 +658,7 @@ export const DataInspectPage: React.FC = () => {
                     </td>
                     <td className="px-3 py-2.5 font-mono-num">
                       <span className={f.missingCount > 0 ? 'text-amber-300' : 'text-slate-500'}>
-                        {f.missingCount}
+                        {f.samplePreview.length ? f.missingCount : '—'}
                       </span>
                     </td>
                     <td className="px-3 py-2.5 font-mono-num text-[11px] text-slate-400">
@@ -577,7 +676,18 @@ export const DataInspectPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="glass-panel rounded-2xl p-6 space-y-3 text-xs">
           <h3 className="font-display text-sm font-semibold text-white">转换报告与轨道清单</h3>
-          {imp?.conversionReport ? (
+          {apiMode && ep?.sourceDetails && (
+            <details>
+              <summary className="cursor-pointer">机器人、工具与任务语义</summary>
+              <pre className="mt-2 max-h-64 overflow-auto">{JSON.stringify(ep.sourceDetails, null, 2)}</pre>
+            </details>
+          )}
+          {report ? (
+            <details>
+              <summary className="cursor-pointer">已生成转换报告，展开查看每条轨道的映射及采样结果</summary>
+              <pre className="max-h-64 overflow-auto">{JSON.stringify(report, null, 2)}</pre>
+            </details>
+          ) : apiMode && ep ? <p>此轨迹没有导入转换报告。</p> : imp?.conversionReport ? (
             <div className="grid grid-cols-2 gap-2.5 text-slate-300">
               <div>
                 通道数：{imp.conversionReport.channelsBefore} →{' '}
@@ -611,20 +721,22 @@ export const DataInspectPage: React.FC = () => {
         <div className="glass-panel rounded-2xl p-6 space-y-3 text-xs">
           <h3 className="font-display text-sm font-semibold text-white">关联至技能</h3>
           <p className="text-slate-400">关联后草稿修订可引用该标准轨迹，不会覆盖已发布版本。</p>
+          {apiMode && !availableSkills.length && <button className="text-cyan-300" onClick={() => navigate({ page: 'skills' })}>前往技能库</button>}
           <div className="flex items-center gap-2.5">
             <select
               value={linkSkillId}
               onChange={(e) => setLinkSkillId(e.target.value)}
               className="studio-input flex-1 px-3 py-2 rounded-lg"
             >
-              {skills.map((s) => (
+              {!availableSkills.length && <option value="">请先到技能库创建草稿</option>}
+              {availableSkills.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
               ))}
             </select>
             <button
-              disabled={!ep || sessionRole === 'observer'}
+              disabled={!ep || !linkSkillId || sessionRole === 'observer'}
               onClick={() => ep && linkEpisodeToSkill(ep.id, linkSkillId, imp?.id)}
               className="btn-primary-glow px-4 py-2 rounded-lg font-medium disabled:opacity-40 whitespace-nowrap"
             >

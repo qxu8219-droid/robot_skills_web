@@ -36,6 +36,7 @@ function getSkillCover(slug: string, source: SourceDomain): string {
 
 export const SkillsPage: React.FC = () => {
   const {
+    apiMode,
     skills,
     episodes,
     runs,
@@ -45,6 +46,7 @@ export const SkillsPage: React.FC = () => {
     skillFilters,
     setSkillFilters,
     createSkill,
+    deriveRevision,
     toggleArchiveSkill,
     cloneSkillFromRevision,
     sessionRole,
@@ -94,9 +96,9 @@ export const SkillsPage: React.FC = () => {
       );
   }, [skills, skillFilters]);
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const created = createSkill({
+    const created = await createSkill({
       name: newName,
       description: newDesc,
       tags: newTags
@@ -106,6 +108,7 @@ export const SkillsPage: React.FC = () => {
       source: newSource,
       episodeId: newEpId || null,
     });
+    if (!created) return;
     setShowCreateModal(false);
     setNewName('');
     setNewDesc('');
@@ -132,7 +135,7 @@ export const SkillsPage: React.FC = () => {
   const annotatedSuccessRuns = runs.filter((r) => r.taskEffect === 'success').length;
   const successPct = runs.length ? (annotatedSuccessRuns / runs.length) * 100 : 0;
 
-  const libuipcOnline = Boolean(components.find((c) => c.id === 'comp_libuipc')?.available);
+  const libuipcOnline = Boolean(components.find((c) => c.id === (apiMode ? 'libuipc' : 'comp_libuipc'))?.available);
 
   // Split featured skill (first item or pick_cloth) for asymmetric Bento grid
   const featuredIdx = filtered.findIndex((s) => s.id === 'skill_pick_cloth');
@@ -163,7 +166,7 @@ export const SkillsPage: React.FC = () => {
                 R1 Pro · Isaac Sim · libuipc
               </span>
               <span className="hidden sm:inline-flex items-center px-3 py-1 rounded-full bg-white/12 backdrop-blur-md text-[11px] font-medium text-white/90">
-                10 Hz · 底盘已隔离
+                {apiMode ? '离线联调 · 未连接真机' : '10 Hz · 底盘已隔离'}
               </span>
             </div>
 
@@ -205,10 +208,10 @@ export const SkillsPage: React.FC = () => {
             <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/12 text-[11px] text-white/70">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-3.5 h-3.5 text-white/80" />
-                <span>默认基准</span>
-                <span className="font-mono text-white/95">skill_pick_cloth · v2.1</span>
+                <span>{apiMode ? '数据来源' : '默认基准'}</span>
+                <span className="font-mono text-white/95">{apiMode ? '本地 API' : 'skill_pick_cloth · v2.1'}</span>
               </div>
-              <span className="font-mono">Sim ↔ Real 可控闭环</span>
+              <span className="font-mono">{apiMode ? '现场验证待进行' : 'Sim ↔ Real 可控闭环'}</span>
             </div>
           </div>
         </SpotlightFrame>
@@ -267,6 +270,7 @@ export const SkillsPage: React.FC = () => {
                 { id: 'sim', label: '仿真' },
                 { id: 'real', label: '真机' },
                 { id: 'paper', label: '论文' },
+                { id: 'synthetic', label: '合成' },
               ] as const
             ).map((seg) => (
               <button
@@ -303,8 +307,12 @@ export const SkillsPage: React.FC = () => {
             className="studio-input px-3 py-1.5 text-xs rounded-full"
           >
             <option value="all">全部设备</option>
+            {apiMode ? [...new Set(skills.flatMap(s => s.compatibleModels))].map(model => (
+              <option key={model} value={model}>{model}</option>
+            )) : <>
             <option value="R1 Pro">R1 Pro (双臂+右爪)</option>
             <option value="无夹爪">无夹爪单臂测试台</option>
+            </>}
           </select>
           <select
             value={skillFilters.tag}
@@ -366,9 +374,22 @@ export const SkillsPage: React.FC = () => {
             const isFeatured = idx === 0 && orderedSkills.length > 1;
             const selectedRevId = selectedRevMap[skill.id] || skill.activeRevisionId;
             const currentRev = skill.revisions.find((r) => r.id === selectedRevId) || skill.revisions[0];
+            if (!currentRev) return (
+              <article key={skill.id} className="glass-panel rounded-2xl p-6 lg:col-span-6 space-y-2">
+                <h2 className="text-white">{skill.name}</h2>
+                <p className="text-sm text-slate-400">暂无修订</p>
+                {!skill.archived && <button disabled={sessionRole === 'observer'} className="text-cyan-300"
+                  onClick={async () => {
+                    const draft = await deriveRevision(skill.id, '');
+                    if (draft) navigate({ page: 'skill_detail', skillId: skill.id, revisionId: draft.id });
+                  }}>创建草稿</button>}
+                <button disabled={sessionRole === 'observer'} className="ml-3 text-cyan-300"
+                  onClick={() => toggleArchiveSkill(skill.id)}>{skill.archived ? '恢复技能' : '归档技能'}</button>
+              </article>
+            );
             const cover = getSkillCover(skill.slug, skill.source);
             const linkedEpisode =
-              episodes.find((ep) => ep.id === currentRev.episodeId) || episodes[0];
+              episodes.find((ep) => ep.id === currentRev.episodeId) || (apiMode ? undefined : episodes[0]);
 
             if (isFeatured) {
               return (
@@ -390,11 +411,11 @@ export const SkillsPage: React.FC = () => {
                       <div className="absolute inset-0 bg-gradient-to-t md:bg-gradient-to-r from-[#060b16] via-[#060b16]/30 to-transparent" />
                       <div className="absolute top-4 left-4 flex items-center gap-1.5 text-[11px] font-mono text-cyan-200 bg-black/55 backdrop-blur-md px-2.5 py-1 rounded-md border border-cyan-400/25">
                         <Layers className="w-3 h-3 text-cyan-300" />
-                        主推基准技能
+                        {apiMode ? '技能修订' : '主推基准技能'}
                       </div>
                       <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between gap-2 text-xs text-slate-200">
-                        <DomainBadge domain={skill.source} />
-                        <span className="font-mono-num text-cyan-200">{currentRev.durationSec.toFixed(1)} s</span>
+                        <DomainBadge domain={apiMode ? currentRev.source : skill.source} />
+                        <span className="font-mono-num text-cyan-200">{apiMode ? currentRev.durationSec : currentRev.durationSec.toFixed(1)} s</span>
                       </div>
                     </div>
 
@@ -457,13 +478,14 @@ export const SkillsPage: React.FC = () => {
                           <div>
                             <div className="text-slate-500 mb-1">当前选用修订</div>
                             <select
+                              aria-label={'选用修订 ' + skill.name}
                               value={currentRev.id}
                               onChange={(e) => setSelectedRevMap((m) => ({ ...m, [skill.id]: e.target.value }))}
                               className="studio-input w-full font-mono text-xs rounded-md px-2.5 py-1.5"
                             >
                               {skill.revisions.map((r) => (
                                 <option key={r.id} value={r.id}>
-                                  {r.version} · {r.variant}
+                                  {r.version} · {r.variant}{apiMode && (r.status === 'draft' ? ' · 草稿' : ' · 已发布')}
                                 </option>
                               ))}
                             </select>
@@ -480,7 +502,7 @@ export const SkillsPage: React.FC = () => {
                           <div className="flex items-center gap-1.5">
                             <button
                               onClick={() => cloneSkillFromRevision(skill.id, currentRev.id)}
-                              disabled={sessionRole === 'observer'}
+                              disabled={sessionRole === 'observer' || (apiMode && currentRev.status !== 'published')}
                               title="从此修订生成副本"
                               className="p-2 rounded-lg border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-40"
                             >
@@ -505,13 +527,16 @@ export const SkillsPage: React.FC = () => {
                               详情与版本
                             </button>
                             <button
+                              disabled={apiMode && (currentRev.status !== 'published' || !currentRev.episodeId)}
+                              title={apiMode && currentRev.status === 'draft' ? '请先发布修订' : undefined}
                               onClick={() =>
                                 navigate({
                                   page: 'workbench',
                                   workbenchSource: {
                                     skillId: skill.id,
                                     revisionId: currentRev.id,
-                                    episodeId: currentRev.episodeId ?? episodes[0].id,
+                                    trackIds: currentRev.trackIds,
+                                    episodeId: currentRev.episodeId ?? (apiMode ? undefined : episodes[0]?.id),
                                   },
                                 })
                               }
@@ -555,9 +580,9 @@ export const SkillsPage: React.FC = () => {
                     <div className="absolute bottom-3.5 left-5 right-5 flex items-end justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-xs text-slate-300 mb-1">
-                          <DomainBadge domain={skill.source} />
+                          <DomainBadge domain={apiMode ? currentRev.source : skill.source} />
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono-num">{currentRev.durationSec.toFixed(1)} s</span>
+                          <span className="font-mono-num">{apiMode ? currentRev.durationSec : currentRev.durationSec.toFixed(1)} s</span>
                         </div>
                         <button
                           onClick={() =>
@@ -582,13 +607,14 @@ export const SkillsPage: React.FC = () => {
                       <div>
                         <div className="text-slate-500 mb-1">当前选用修订</div>
                         <select
+                          aria-label={'选用修订 ' + skill.name}
                           value={currentRev.id}
                           onChange={(e) => setSelectedRevMap((m) => ({ ...m, [skill.id]: e.target.value }))}
                           className="studio-input w-full font-mono text-xs rounded-md px-2.5 py-1.5"
                         >
                           {skill.revisions.map((r) => (
                             <option key={r.id} value={r.id}>
-                              {r.version} · {r.variant}
+                              {r.version} · {r.variant}{apiMode && (r.status === 'draft' ? ' · 草稿' : ' · 已发布')}
                             </option>
                           ))}
                         </select>
@@ -605,7 +631,7 @@ export const SkillsPage: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => cloneSkillFromRevision(skill.id, currentRev.id)}
-                          disabled={sessionRole === 'observer'}
+                          disabled={sessionRole === 'observer' || (apiMode && currentRev.status !== 'published')}
                           title="从此修订生成副本"
                           className="p-2 rounded-lg border border-white/10 text-slate-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-40"
                         >
@@ -631,13 +657,16 @@ export const SkillsPage: React.FC = () => {
                           详情
                         </button>
                         <button
+                          disabled={apiMode && (currentRev.status !== 'published' || !currentRev.episodeId)}
+                          title={apiMode && currentRev.status === 'draft' ? '请先发布修订' : undefined}
                           onClick={() =>
                             navigate({
                               page: 'workbench',
                               workbenchSource: {
                                 skillId: skill.id,
                                 revisionId: currentRev.id,
-                                episodeId: currentRev.episodeId ?? episodes[0].id,
+                                trackIds: currentRev.trackIds,
+                                episodeId: currentRev.episodeId ?? (apiMode ? undefined : episodes[0]?.id),
                               },
                             })
                           }
@@ -689,7 +718,7 @@ export const SkillsPage: React.FC = () => {
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  <div>
+                  {!apiMode && <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1.5">来源域</label>
                     <select
                       value={newSource}
@@ -700,8 +729,8 @@ export const SkillsPage: React.FC = () => {
                       <option value="sim">仿真生成</option>
                       <option value="paper">论文参考</option>
                     </select>
-                  </div>
-                  <div>
+                  </div>}
+                  <div className={apiMode ? 'col-span-2' : ''}>
                     <label className="block text-xs font-medium text-slate-300 mb-1.5">关联轨迹（可选）</label>
                     <select
                       value={newEpId}
@@ -711,7 +740,7 @@ export const SkillsPage: React.FC = () => {
                       <option value="">空白草稿</option>
                       {episodes.map((ep) => (
                         <option key={ep.id} value={ep.id}>
-                          {ep.title}
+                          {ep.title}{apiMode && ' · ' + ep.id.slice(0, 11)}
                         </option>
                       ))}
                     </select>

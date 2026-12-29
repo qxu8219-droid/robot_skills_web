@@ -1,4 +1,8 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useLibrary } from '../api/library';
+import { usePlans } from '../api/plans';
+import { recoverLaunch, useRuns } from '../api/runs';
+import { apiMode, observer, session } from '../api/client';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   INITIAL_COMPONENTS,
   INITIAL_ENVIRONMENTS,
@@ -77,7 +81,10 @@ interface PersistedState {
   sessionRole: SessionRole;
 }
 
-interface AppContextValue {
+type LaunchResult = { run: RunRecord | null; error?: string; conflictRunId?: string; deduplicated?: boolean };
+
+export interface AppContextValue {
+  apiMode: boolean;
   route: RouteState;
   navigate: (next: RouteState) => void;
   goBack: () => void;
@@ -109,10 +116,10 @@ interface AppContextValue {
   setSkillFilters: React.Dispatch<React.SetStateAction<SkillFilters>>;
 
   // Skill actions (P01 / P02)
-  createSkill: (payload: { name: string; description: string; tags: string[]; source: SourceDomain; episodeId?: string | null }) => Skill;
+  createSkill: (payload: { name: string; description: string; tags: string[]; source: SourceDomain; episodeId?: string | null }) => Skill | Promise<Skill | null>;
   toggleArchiveSkill: (skillId: string) => void;
-  cloneSkillFromRevision: (skillId: string, revisionId: string) => Skill | null;
-  deriveRevision: (skillId: string, parentRevisionId: string, variant?: string, notes?: string) => SkillRevision | null;
+  cloneSkillFromRevision: (skillId: string, revisionId: string) => Skill | null | Promise<Skill | null>;
+  deriveRevision: (skillId: string, parentRevisionId: string, variant?: string, notes?: string) => SkillRevision | null | Promise<SkillRevision | null>;
   updateDraftRevision: (
     skillId: string,
     revisionId: string,
@@ -126,11 +133,14 @@ interface AppContextValue {
       semantics: TaskSemantics;
       isPreviewSnippet: boolean;
     }>
-  ) => void;
+  ) => void | Promise<boolean>;
   publishRevision: (skillId: string, revisionId: string) => void;
 
   // Import & Mapping actions (P03 / P04)
   createImport: (payload: {
+    file?: File;
+    sidecar?: File;
+    importerId?: string;
     fileName: string;
     manifestName?: string;
     format: ImportRecord['format'];
@@ -139,24 +149,24 @@ interface AppContextValue {
     simulateAmbiguous?: boolean;
     simulateFail?: boolean;
     fileIdentity?: string;
-  }) => ImportRecord;
+  }) => ImportRecord | Promise<ImportRecord | null>;
   resolveImportInterpretation: (importId: string, role: TrackRole, domain: SourceDomain) => void;
   updateImportFields: (importId: string, fields: SourceFieldInfo[]) => void;
   retryFailedImport: (importId: string) => void;
-  normalizeImport: (importId: string) => Episode | null;
-  saveMappingTemplate: (payload: { name: string; description: string; format: string; fields: SourceFieldInfo[] }) => MappingTemplate;
+  normalizeImport: (importId: string, options?: { importer_id?: string; options?: Record<string, unknown>; mapping_id?: string }) => Episode | null | Promise<Episode | null>;
+  saveMappingTemplate: (payload: { name: string; description: string; format: string; fields: SourceFieldInfo[] }) => MappingTemplate | Promise<MappingTemplate | null>;
   linkEpisodeToSkill: (episodeId: string, skillId: string, importId?: string) => void;
 
   // Targets, Components & Environments (P05)
   registerComponent: (payload: Omit<ComponentDef, 'id' | 'lastProbedAt' | 'missingAssets'>) => ComponentDef;
   toggleComponentAvailability: (componentId: string) => void;
   probeComponent: (componentId: string) => void;
-  saveEnvironmentRevision: (payload: { name: string; version: string; scene: string; description: string; componentIds: string[] }) => EnvironmentRevision;
+  saveEnvironmentRevision: (payload: { name: string; version: string; scene: string; description: string; componentIds: string[]; parentRevisionId?: string }) => EnvironmentRevision | Promise<EnvironmentRevision>;
   registerTarget: (payload: { alias: string; type: TargetDevice['type']; endpoint: string; model: string; hasGripper: boolean }) => TargetDevice;
   connectTarget: (targetId: string, opts: { readOnly: boolean; fingerprintConfirmed?: boolean; simulateMismatch?: boolean }) => { ok: boolean; message: string };
   disconnectTarget: (targetId: string) => void;
   toggleTargetDisabled: (targetId: string) => void;
-  startCaptureRun: (targetId: string, channels: string[], notes: string) => RunRecord | null;
+  startCaptureRun: (targetId: string, channels: string[], notes: string) => RunRecord | null | Promise<RunRecord | null>;
 
   // Workbench & Plans (P06)
   generatePlan: (input: {
@@ -169,10 +179,11 @@ interface AppContextValue {
     mode: ReplayMode;
     environmentRevisionId?: string | null;
     mappingId?: string | null;
+    scenario?: 'normal' | 'warning' | 'lost_result' | 'rejected';
     clothInitialState?: string;
     params: Record<string, number | string | null>;
-  }) => ExecutionPlan;
-  startRunFromPlan: (planId: string, idempotencyKey: string, simulateLostResponse?: boolean) => { run: RunRecord | null; error?: string; conflictRunId?: string; deduplicated?: boolean };
+  }) => ExecutionPlan | Promise<ExecutionPlan>;
+  startRunFromPlan: (planId: string, idempotencyKey: string, simulateLostResponse?: boolean) => LaunchResult | Promise<LaunchResult>;
 
   // Runs (P07 / P08)
   requestCancelRun: (runId: string) => void;
@@ -181,8 +192,8 @@ interface AppContextValue {
   simulateDisconnectRun: (runId: string) => void;
   reconnectRunStream: (runId: string) => void;
   injectDuplicateEvent: (runId: string) => void;
-  recomputeFailedStep: (runId: string, newFriction: number) => RunRecord | null;
-  addRunAnnotation: (runId: string, ann: Omit<RunAnnotation, 'id' | 'createdAt' | 'author'>) => void;
+  recomputeFailedStep: (runId: string, newFriction: number) => RunRecord | null | Promise<RunRecord | null>;
+  addRunAnnotation: (runId: string, ann: Omit<RunAnnotation, 'id' | 'createdAt' | 'author'>) => void | Promise<boolean>;
 
   // Utilities
   resetDemoData: () => void;
@@ -229,21 +240,7 @@ function loadInitialState(): PersistedState {
   };
 }
 
-export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const initial = useMemo(() => loadInitialState(), []);
-
-  const [skills, setSkills] = useState<Skill[]>(initial.skills);
-  const [components, setComponents] = useState<ComponentDef[]>(initial.components);
-  const [environments, setEnvironments] = useState<EnvironmentRevision[]>(initial.environments);
-  const [episodes, setEpisodes] = useState<Episode[]>(initial.episodes);
-  const [imports, setImports] = useState<ImportRecord[]>(initial.imports);
-  const [mappings, setMappings] = useState<MappingTemplate[]>(initial.mappings);
-  const [targets, setTargets] = useState<TargetDevice[]>(initial.targets);
-  const [runs, setRuns] = useState<RunRecord[]>(initial.runs);
-  const [plans, setPlans] = useState<ExecutionPlan[]>(initial.plans);
-  const [idempotencyMap, setIdempotencyMap] = useState<Record<string, string>>(initial.idempotencyMap);
-  const [sessionRole, setSessionRole] = useState<SessionRole>(initial.sessionRole);
-  const [backendReachable, setBackendReachable] = useState(true);
+function useShell(initialRoute: RouteState) {
   const [theme, setTheme] = useState<AppTheme>(() => {
     try {
       return localStorage.getItem(THEME_STORAGE_KEY) === 'light' ? 'light' : 'dark';
@@ -266,7 +263,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
   const [history, setHistory] = useState<RouteState[]>([
-    { page: 'run_detail', runId: 'run_sim_demo' },
+    initialRoute,
   ]);
   const route = history[history.length - 1];
 
@@ -282,11 +279,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toast, setToast] = useState<AppContextValue['toast']>(null);
   const toastTimer = useRef<number | null>(null);
 
-  const notify = (message: string, kind: 'info' | 'success' | 'warn' | 'error' = 'info') => {
+  const notify = useCallback((message: string, kind: 'info' | 'success' | 'warn' | 'error' = 'info') => {
     setToast({ message, kind });
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 4200);
-  };
+  }, []);
+  useEffect(() => () => { if (toastTimer.current) window.clearTimeout(toastTimer.current); }, []);
 
   const clearToast = () => setToast(null);
 
@@ -298,6 +296,134 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const goBack = () => {
     setHistory((prev) => (prev.length > 1 ? prev.slice(0, -1) : [{ page: 'skills' }]));
   };
+
+  return { route, navigate, goBack, theme, setTheme, toggleTheme, toast, notify, clearToast, skillFilters, setSkillFilters, setHistory };
+}
+
+function initialPage(): RouteState {
+  const query = new URLSearchParams(location.search);
+  const runId = query.get('run');
+  const episodeId = query.get('episode');
+  if (runId && /^run_[a-zA-Z0-9_-]+$/.test(runId)) return {page: 'run_detail', runId};
+  if (episodeId && /^ep_[a-zA-Z0-9_-]+$/.test(episodeId)) return {page: 'data_inspect', episodeId};
+  return { page: 'skills' };
+}
+
+function ApiProvider({children}: {children: React.ReactNode}) {
+  const shell = useShell(initialPage());
+  const { route, notify } = shell;
+  const [role, setRole] = useState<SessionRole>('observer');
+  const [connection, setConnection] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [error, setError] = useState('');
+  const [reachable, setReachable] = useState(true);
+  const library = useLibrary(notify, true);
+  const plans = usePlans(notify, true);
+  const { refreshPlans } = plans;
+  const { refreshLibrary } = library;
+  const refreshData = useCallback(async () => {
+    await Promise.all([refreshPlans(), refreshLibrary()]);
+  }, [refreshPlans, refreshLibrary]);
+  const runtime = useRuns(notify, connection === 'ready' ? route.runId : undefined, plans.targets, refreshData);
+  const { refreshRuns } = runtime;
+
+  useEffect(() => {
+    if (connection !== 'loading') return;
+    let cancelled = false;
+    async function init() {
+      try {
+        const account = await session();
+        if (cancelled) return;
+        const recovered = account.role === 'operator' ? await recoverLaunch() : undefined;
+        await Promise.all([refreshData(), refreshRuns()]);
+        if (cancelled) return;
+        setRole(account.role);
+        const current = recovered ?? account.active_runs[0];
+        if (route.page === 'skills' && current) {
+          shell.navigate({page: 'run_detail', runId: current});
+        }
+        setReachable(true);
+        setConnection('ready');
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setConnection('failed');
+      }
+    }
+    void init();
+    return () => { cancelled = true; };
+  }, [connection, refreshData, refreshRuns]);
+
+  useEffect(() => {
+    if (connection !== 'ready') return;
+    const url = new URL(location.href);
+    if (route.runId) url.searchParams.set('run', route.runId);
+    else url.searchParams.delete('run');
+    if (route.episodeId) url.searchParams.set('episode', route.episodeId);
+    else url.searchParams.delete('episode');
+    window.history.replaceState(null, '', url);
+  }, [route.runId, route.episodeId, connection]);
+
+  // Stay on the current page during a transient outage. Never infer a stop from an HTTP failure.
+  useEffect(() => {
+    if (connection !== 'ready') return;
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const account = await session();
+        if (cancelled) return;
+        setRole(account.role);
+        setReachable(true);
+      } catch {
+        if (!cancelled) setReachable(false);
+      }
+    };
+    const timer = window.setInterval(check, 15000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [connection]);
+
+  const retry = () => setConnection('loading');
+  if (connection !== 'ready') return (
+    <main className="min-h-screen studio-canvas grid place-items-center">
+      <section className="glass-panel rounded-2xl p-8 max-w-lg space-y-4">
+        <h1 className="font-semibold text-xl">Robot Skills · 离线联调</h1>
+        {connection === 'loading' ? <p>正在检查后端和会话…</p> : <>
+          <p role="alert">无法载入后端数据。{error}</p>
+          <button className="btn-primary-glow px-4 py-2" onClick={retry}>重新连接</button>
+        </>}
+      </section>
+    </main>
+  );
+  return <AppContext.Provider value={{
+    ...shell, ...library, ...plans, ...runtime, apiMode: true,
+    backendReachable: reachable, setBackendReachable: retry, sessionRole: reachable ? role : 'observer',
+    setSessionRole: next => {
+      if (!observer && role === 'observer') return;
+      const url = new URL(location.href);
+      if (next === 'observer') url.searchParams.set('role', 'observer');
+      else url.searchParams.delete('role');
+      location.assign(url);
+    },
+    resetDemoData: retry,
+  }}>{children}</AppContext.Provider>;
+}
+
+const DemoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initial = useMemo(() => loadInitialState(), []);
+
+  const [skills, setSkills] = useState<Skill[]>(initial.skills);
+  const [components, setComponents] = useState<ComponentDef[]>(initial.components);
+  const [environments, setEnvironments] = useState<EnvironmentRevision[]>(initial.environments);
+  const [episodes, setEpisodes] = useState<Episode[]>(initial.episodes);
+  const [imports, setImports] = useState<ImportRecord[]>(initial.imports);
+  const [mappings, setMappings] = useState<MappingTemplate[]>(initial.mappings);
+  const [targets, setTargets] = useState<TargetDevice[]>(initial.targets);
+  const [runs, setRuns] = useState<RunRecord[]>(initial.runs);
+  const [plans, setPlans] = useState<ExecutionPlan[]>(initial.plans);
+  const [idempotencyMap, setIdempotencyMap] = useState<Record<string, string>>(initial.idempotencyMap);
+  const [sessionRole, setSessionRole] = useState<SessionRole>(initial.sessionRole);
+  const [backendReachable, setBackendReachable] = useState(true);
+  const { route, navigate, goBack, theme, setTheme, toggleTheme, toast, notify, clearToast, skillFilters, setSkillFilters, setHistory } =
+    useShell({ page: 'run_detail', runId: 'run_sim_demo' });
 
   // Persist state (never stores passwords — R1 Pro password is never kept in state)
   useEffect(() => {
@@ -1665,6 +1791,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
+        apiMode: false,
         route,
         navigate,
         goBack,
@@ -1729,6 +1856,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     </AppContext.Provider>
   );
 };
+
+export const AppProvider = apiMode ? ApiProvider : DemoProvider;
 
 export function useApp() {
   const ctx = useContext(AppContext);

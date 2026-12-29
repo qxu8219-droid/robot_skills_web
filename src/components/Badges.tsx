@@ -83,12 +83,14 @@ export const DomainBadge: React.FC<{ domain: SourceDomain }> = ({ domain }) => {
     sim: '仿真',
     paper: '论文',
     synthetic: '合成',
+    unknown: '未知',
   };
   const map: Record<SourceDomain, string> = {
     real: 'text-[#1D1D1F] dark:text-[#F5F5F7]',
     sim: 'text-[#0071E3] dark:text-[#409CFF]',
     paper: 'text-[#8944AB] dark:text-[#BF5AF2]',
     synthetic: 'text-[#86868B]',
+    unknown: 'text-[#86868B]',
   };
   return (
     <span className={`inline-flex items-center text-xs font-medium whitespace-nowrap ${map[domain]}`}>

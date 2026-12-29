@@ -13,7 +13,18 @@ import { DomainBadge, RoleBadge } from '../components/Badges';
 import { ChassisIsolationDiagram } from '../components/CreativeWidgets';
 import { MODE_LABELS } from '../data/seed';
 import { useApp } from '../store/AppContext';
-import { ExecutionPlan, ReplayMode } from '../types/domain';
+import { EpisodeTrack, ExecutionPlan, ReplayMode } from '../types/domain';
+import { isMockTarget, LOOPBACK_TARGET, SIMULATION_TARGET } from '../api/plans';
+
+type Scenario = 'normal' | 'warning' | 'lost_result' | 'rejected';
+
+function matchingTracks(tracks: EpisodeTrack[], mode: ReplayMode, target: string) {
+  return tracks.filter(t => {
+    if (mode === 'pose_replay') return t.role === 'observed';
+    if (t.role !== 'reference' && t.role !== 'command') return false;
+    return target !== LOOPBACK_TARGET || ['isaac.command.body', 'reference.gripper'].includes(t.id);
+  }).map(t => t.id);
+}
 
 const MODE_OPTIONS: {
   id: ReplayMode;
@@ -39,6 +50,7 @@ const MODE_OPTIONS: {
 
 export const WorkbenchPage: React.FC = () => {
   const {
+    apiMode,
     route,
     navigate,
     skills,
@@ -54,21 +66,45 @@ export const WorkbenchPage: React.FC = () => {
 
   const src = route.workbenchSource;
 
-  const [episodeId, setEpisodeId] = useState(src?.episodeId || 'ep_sim_demo_01');
-  const [skillId, setSkillId] = useState(src?.skillId || 'skill_pick_cloth');
-  const [revisionId, setRevisionId] = useState(src?.revisionId || 'rev_pick_v2');
-  const [parentRunId, setParentRunId] = useState<string | null>(src?.parentRunId ?? null);
-  const [targetId, setTargetId] = useState(src?.targetId || 'target_isaac_sim');
-  const [mode, setMode] = useState<ReplayMode>(src?.mode || 'physics_replay');
-  const [envId, setEnvId] = useState('env_pick_cloth_v2');
+  const sourceRevision = skills.find(s => s.id === src?.skillId)?.revisions.find(r => r.id === src?.revisionId);
+  const initialEpisode = src?.episodeId || (apiMode ? sourceRevision?.episodeId || '' : 'ep_sim_demo_01');
+  const sourceEpisode = episodes.find(e => e.id === initialEpisode);
+  const sourceEnvironment = environments.find(e => e.id === sourceRevision?.environmentRevisionId && e.id !== 'mock_env_v1');
+  const initialTarget = src?.targetId || (apiMode ? sourceEnvironment ? SIMULATION_TARGET : 'mock_robot_a' : 'target_isaac_sim');
+  const sourceTracks = sourceEpisode?.tracks ?? [];
+  const observedOnly = sourceTracks.some(t => t.role === 'observed') && !sourceTracks.some(t => t.role === 'command' || t.role === 'reference');
+  const initialMode = apiMode && observedOnly && initialTarget !== LOOPBACK_TARGET ? 'pose_replay' :
+    apiMode && initialTarget !== SIMULATION_TARGET ? 'hardware_replay' : 'physics_replay';
+  const [episodeId, setEpisodeId] = useState(initialEpisode);
+  const [skillId, setSkillId] = useState(src?.skillId || (apiMode ? '' : 'skill_pick_cloth'));
+  const [revisionId, setRevisionId] = useState(src?.revisionId || (apiMode ? '' : 'rev_pick_v2'));
+  const [parentRunId, setParentRunId] = useState<string | null>(src?.parentRunId ?? (apiMode
+    ? sourceEpisode?.parentRunId ?? null : null));
+  const [targetId, setTargetId] = useState(initialTarget);
+  const [mode, setMode] = useState<ReplayMode>(src?.mode || initialMode);
+  const [envId, setEnvId] = useState(apiMode
+    ? (initialTarget === SIMULATION_TARGET ? sourceEnvironment?.id || 'isaac_pose_v1' : 'mock_env_v1')
+    : 'env_pick_cloth_v2');
   const [clothInit, setClothInit] = useState('tabletop_square_32cm_flat');
+  const [scenario, setScenario] = useState<Scenario>('normal');
+  const [rightClose, setRightClose] = useState(String(src?.params?.right_close ?? 20));
+  const [endTime, setEndTime] = useState(String(src?.params?.end_s ?? 22.1));
+  const [offset, setOffset] = useState(String(src?.params?.cloth_offset_m ?? 0));
+  const [palmSource, setPalmSource] = useState(String(src?.params?.palm_source ?? 'reference'));
+  const [driveEpisode, setDriveEpisode] = useState(String(src?.params?.drive_episode_id ?? ''));
+  const [busy, setBusy] = useState<'plan' | 'start' | null>(null);
 
-  const ep = episodes.find((e) => e.id === episodeId) || episodes[0];
-  const [trackIds, setTrackIds] = useState<string[]>(
-    src?.trackIds && src.trackIds.length > 0
-      ? src.trackIds
-      : ep.tracks.filter((t) => t.role !== 'event').map((t) => t.id)
-  );
+  const selectedEpisode = episodes.find(e => e.id === episodeId);
+  const ep = selectedEpisode || (apiMode ? { tracks: [] as EpisodeTrack[], durationSec: 0, domain: 'synthetic' as const } : episodes[0]);
+  const [trackIds, setTrackIds] = useState<string[]>(() => {
+    if (src?.trackIds?.length) return src.trackIds;
+    if (apiMode && sourceRevision?.episodeId === episodeId && sourceRevision.trackIds?.length) return sourceRevision.trackIds;
+    return apiMode ? matchingTracks(ep.tracks, mode, targetId) : ep.tracks.filter(t => t.role !== 'event').map(t => t.id);
+  });
+  const simulation = apiMode && targetId === SIMULATION_TARGET;
+  const loopback = apiMode && targetId === LOOPBACK_TARGET;
+  const contact = simulation && environments.some(e => e.id === envId && e.componentIds.includes('libuipc'));
+  const selectedRevision = skills.find(s => s.id === skillId)?.revisions.find(r => r.id === revisionId);
 
   const [paramDuration, setParamDuration] = useState<string>(
     String(src?.params?.duration_sec ?? ep.durationSec)
@@ -89,6 +125,7 @@ export const WorkbenchPage: React.FC = () => {
   const [launchError, setLaunchError] = useState<{ msg: string; conflictRunId?: string } | null>(null);
 
   useEffect(() => {
+    if (apiMode) return;
     const found = episodes.find((e) => e.id === episodeId);
     if (!found) return;
     const defaultTracks =
@@ -97,63 +134,119 @@ export const WorkbenchPage: React.FC = () => {
         : found.tracks.map((t) => t.id);
     setTrackIds(defaultTracks.length > 0 ? defaultTracks : found.tracks.map((t) => t.id));
     setPlanStale(true);
-  }, [episodeId]);
+  }, [episodeId, apiMode]);
+
+  // A newly archived output can arrive after navigation. Preserve an explicit upstream selection.
+  const inputLoaded = Boolean(selectedEpisode);
+  useEffect(() => {
+    if (apiMode && selectedEpisode && !trackIds.length) setTrackIds(matchingTracks(selectedEpisode.tracks, mode, targetId));
+  }, [inputLoaded]);
 
   const markStale = () => {
+    setLaunchError(null);
     if (currentPlan) setPlanStale(true);
   };
 
   const selectedTarget = targets.find((t) => t.id === targetId);
-  const libuipc = components.find((c) => c.id === 'comp_libuipc');
+  const libuipc = components.find((c) => c.id === (apiMode ? 'libuipc' : 'comp_libuipc'));
+  const validationError = !apiMode ? '' :
+    !selectedTarget ? '请选择可用的离线目标。' :
+    !selectedTarget.supportedModes.includes(mode) ? '当前目标不支持此模式。' :
+    revisionId && selectedRevision?.status !== 'published' ? '先发布选中的技能修订，或改为仅使用轨迹。' :
+    episodeId && !selectedEpisode ? '等待载入所选轨迹，请检查数据来源。' :
+    !episodeId && !isMockTarget(targetId) ? '请选择标准轨迹。自动合成输入仅适用于虚拟目标。' :
+    episodeId && !trackIds.length ? '没有勾选可用的输入轨道，请检查轨道用途或切换模式。' :
+    loopback && (!rightClose || !Number.isInteger(Number(rightClose)) || Number(rightClose) < 0 || Number(rightClose) > 79) ? '请输入 0 到 79 的整数闭合目标。' :
+    contact && (!offset || !endTime) ? '请填写接触结束时间和布料偏移。' : '';
+
+  function changeSource(id: string) {
+    const selected = episodes.find(e => e.id === id);
+    setEpisodeId(id);
+    setParentRunId(selected?.parentRunId ?? null);
+    if (apiMode) {
+      setTrackIds(matchingTracks(selected?.tracks ?? [], mode, targetId));
+      setDriveEpisode('');
+    }
+    markStale();
+  }
+
+  function changeTarget(id: string, nextMode: ReplayMode) {
+    if (apiMode) {
+      if (id === SIMULATION_TARGET && targetId !== id) {
+        const bound = environments.find(e => e.id === selectedRevision?.environmentRevisionId && e.id !== 'mock_env_v1');
+        setEnvId(bound?.id || 'isaac_pose_v1');
+      }
+      if (isMockTarget(id)) setEnvId('mock_env_v1');
+      if (nextMode !== mode || id === LOOPBACK_TARGET || targetId === LOOPBACK_TARGET) {
+        setTrackIds(matchingTracks(ep.tracks, nextMode, id));
+      }
+    }
+    setTargetId(id);
+    setMode(nextMode);
+    markStale();
+  }
   const activeModeMeta = MODE_OPTIONS.find((m) => m.id === mode) || MODE_OPTIONS[1];
 
-  const previewWriteParts = useMemo(
-    () =>
-      currentPlan?.writeParts ??
-      (mode === 'physics_replay'
-        ? ['right_arm', 'right_gripper', 'cloth_mesh']
-        : ['right_arm', 'right_gripper']),
-    [currentPlan, mode]
-  );
+  const previewWriteParts = currentPlan?.writeParts ?? (apiMode ? [] :
+    mode === 'physics_replay' ? ['right_arm', 'right_gripper', 'cloth_mesh'] : ['right_arm', 'right_gripper']);
 
-  const handleGeneratePlan = () => {
-    const plan = generatePlan({
-      skillId: skillId || null,
-      revisionId: revisionId || null,
-      episodeId,
-      parentRunId,
-      trackIds,
-      targetId,
-      mode,
-      environmentRevisionId: envId,
-      clothInitialState: clothInit,
-      params: {
-        duration_sec: Number(paramDuration) || ep.durationSec,
-        right_gripper_close_m: Number(paramGripClose),
-        right_gripper_force_n: Number(paramGripForce),
-        cloth_friction: Number(paramFriction),
-      },
-    });
-    setCurrentPlan(plan);
-    setPlanStale(false);
-    setIdemKey(`idem_${plan.id}_${Date.now().toString(36)}`);
+  const handleGeneratePlan = async () => {
+    if (busy || validationError) return;
+    setBusy('plan');
     setLaunchError(null);
-    if (plan.ready) {
-      notify(`计划 ${plan.id} 已校验就绪（尚未启动设备）`, 'success');
-    } else {
-      notify(`计划存在阻断项：${plan.statusReason}`, 'warn');
+    setCurrentPlan(null);
+    setIdemKey('');
+    try {
+      const params: ExecutionPlan['params'] = {};
+      if (!apiMode) {
+        Object.assign(params, {
+          duration_sec: Number(paramDuration) || ep.durationSec,
+          right_gripper_close_m: Number(paramGripClose),
+          right_gripper_force_n: Number(paramGripForce),
+          cloth_friction: Number(paramFriction),
+        });
+      } else if (loopback) {
+        params.right_close = Number(rightClose);
+      } else if (contact) {
+        params.end_s = Number(endTime);
+        params.cloth_offset_m = Number(offset);
+        params.palm_source = palmSource;
+        if (driveEpisode) params.drive_episode_id = driveEpisode;
+      } else if (!simulation && src?.params) {
+        Object.assign(params, src.params);
+      }
+      const plan = await generatePlan({
+        skillId: skillId || null, revisionId: revisionId || null, episodeId, parentRunId, trackIds, targetId, mode,
+        environmentRevisionId: loopback ? null : envId, clothInitialState: apiMode ? undefined : clothInit, params,
+        scenario: apiMode && !simulation ? scenario : undefined,
+      });
+      setIdemKey(apiMode ? crypto.randomUUID() : `idem_${plan.id}_${Date.now().toString(36)}`);
+      setCurrentPlan(plan);
+      setPlanStale(false);
+      if (plan.ready) notify(`计划 ${plan.id} 已校验就绪（尚未启动设备）`, 'success');
+      else notify(`计划存在阻断项：${plan.statusReason}`, 'warn');
+    } catch (error) {
+      setLaunchError({ msg: error instanceof Error ? error.message : '生成计划失败' });
+    } finally {
+      setBusy(null);
     }
   };
 
-  const handleStartRun = (reuseKey?: string) => {
-    if (!currentPlan || planStale) return;
-    const key = reuseKey || idemKey;
-    const res = startRunFromPlan(currentPlan.id, key);
-    if (res.run) {
-      setLaunchError(null);
-      navigate({ page: 'run_detail', runId: res.run.id });
-    } else {
-      setLaunchError({ msg: res.error || '启动失败', conflictRunId: res.conflictRunId });
+  const handleStartRun = async () => {
+    if (busy || !currentPlan?.ready || planStale || validationError || !idemKey || sessionRole === 'observer') return;
+    setBusy('start');
+    try {
+      const res = await startRunFromPlan(currentPlan.id, idemKey);
+      if (res.run) {
+        setLaunchError(null);
+        navigate({ page: 'run_detail', runId: res.run.id });
+      } else {
+        setLaunchError({ msg: res.error || '启动失败', conflictRunId: res.conflictRunId });
+      }
+    } catch (error) {
+      setLaunchError({ msg: error instanceof Error ? error.message : '启动请求失败' });
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -263,7 +356,8 @@ export const WorkbenchPage: React.FC = () => {
               </button>
             )}
           </div>
-          <p className="text-[12px] text-[#86868B] mt-0.5">{activeModeMeta.desc}</p>
+          <p className="text-[12px] text-[#86868B] mt-0.5">{!apiMode ? activeModeMeta.desc : simulation ? '本地 Isaac 仿真，按环境版本检查依赖，需手动启动。'
+            : loopback ? 'R1 Pro XT 隔离回环，仅使用合成设备。' : '虚拟目标仅回送合成数据，不运行物理求解器，不连接真机。'}</p>
         </div>
 
         {/* Center-Right Integrated Mode Segmented Switcher */}
@@ -273,18 +367,18 @@ export const WorkbenchPage: React.FC = () => {
               key={item.id}
               type="button"
               onClick={() => {
-                setMode(item.id);
-                if (item.id === 'hardware_replay') setTargetId('target_r1_pro_01');
-                else setTargetId('target_isaac_sim');
-                markStale();
+                const next = apiMode ? selectedTarget?.supportedModes.includes(item.id) ? targetId : 'mock_robot_a'
+                  : item.id === 'hardware_replay' ? 'target_r1_pro_01' : 'target_isaac_sim';
+                changeTarget(next, item.id);
               }}
+              disabled={!!busy}
               className={`px-4 py-1.5 rounded-[8px] transition-all whitespace-nowrap ${
                 mode === item.id
                   ? 'apple-segmented-active'
                   : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white'
               }`}
             >
-              {item.label}
+              {apiMode && item.id === 'hardware_replay' ? '回环回放' : item.label}
             </button>
           ))}
         </div>
@@ -293,7 +387,7 @@ export const WorkbenchPage: React.FC = () => {
       {/* Main Seamless Two-Pane Split (Left Editorial Form / Right Hairline Inspector) */}
       <div className="grid grid-cols-1 xl:grid-cols-12">
         {/* LEFT PANE: Editorial Open-Canvas Rows separated strictly by whitespace & 1px hairlines */}
-        <div className="xl:col-span-8 px-6 lg:px-8 divide-y divide-black/[0.06] dark:divide-white/[0.07]">
+        <fieldset disabled={!!busy} className="min-w-0 xl:col-span-8 px-6 lg:px-8 divide-y divide-black/[0.06] dark:divide-white/[0.07]">
           {/* Section 1: Source Trajectory & Skill */}
           <section className="py-7 grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-8">
             <div className="md:col-span-4 space-y-1">
@@ -304,7 +398,7 @@ export const WorkbenchPage: React.FC = () => {
                 选择标准轨迹与关联技能修订，作为本次执行的输入基准。
               </p>
               <div className="pt-1.5">
-                <DomainBadge domain={ep.domain} />
+                {(!apiMode || selectedEpisode || !episodeId && isMockTarget(targetId)) && <DomainBadge domain={ep.domain} />}
               </div>
             </div>
 
@@ -314,14 +408,17 @@ export const WorkbenchPage: React.FC = () => {
                   标准轨迹
                 </label>
                 <select
-                  value={episodeId}
+                  aria-label="标准轨迹" value={episodeId}
                   onChange={(e) => {
-                    setEpisodeId(e.target.value);
-                    const found = episodes.find((x) => x.id === e.target.value);
-                    setParentRunId(found?.parentRunId ?? null);
+                    changeSource(e.target.value);
+                    if (apiMode && !e.target.value) {
+                      setSkillId('');
+                      setRevisionId('');
+                    }
                   }}
                   className="studio-input w-full px-3.5 py-2.5 rounded-[10px] text-[13px]"
                 >
+                  {apiMode && <option value="">{isMockTarget(targetId) ? '自动生成合成输入' : '请选择标准轨迹'}</option>}
                   {episodes.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.title}
@@ -334,19 +431,30 @@ export const WorkbenchPage: React.FC = () => {
                   技能与修订
                 </label>
                 <select
-                  value={`${skillId}::${revisionId}`}
+                  aria-label="技能与修订" value={`${skillId}::${revisionId}`}
                   onChange={(e) => {
                     const [sid, rid] = e.target.value.split('::');
                     setSkillId(sid);
                     setRevisionId(rid);
+                    if (apiMode && rid) {
+                      const rev = skills.find(s => s.id === sid)?.revisions.find(r => r.id === rid);
+                      if (rev?.episodeId) {
+                        changeSource(rev.episodeId);
+                        if (rev.trackIds?.length) setTrackIds(rev.trackIds);
+                      }
+                      if (simulation && rev?.environmentRevisionId && rev.environmentRevisionId !== 'mock_env_v1') {
+                        setEnvId(rev.environmentRevisionId);
+                      }
+                    }
                     markStale();
                   }}
                   className="studio-input w-full px-3.5 py-2.5 rounded-[10px] text-[13px]"
                 >
+                  {apiMode && <option value="::">不关联技能修订</option>}
                   {skills.flatMap((s) =>
                     s.revisions.map((r) => (
-                      <option key={r.id} value={`${s.id}::${r.id}`}>
-                        {s.name} · {r.version} ({r.variant})
+                      <option key={r.id} disabled={apiMode && r.status !== 'published'} value={`${s.id}::${r.id}`}>
+                        {s.name} · {r.version} ({r.variant}){apiMode && r.status !== 'published' ? ' · 草稿' : ''}
                       </option>
                     ))
                   )}
@@ -371,6 +479,7 @@ export const WorkbenchPage: React.FC = () => {
               <div className="flex items-center gap-3 pt-1 text-[12px]">
                 <button
                   type="button"
+                  disabled={apiMode && !selectedEpisode}
                   onClick={selectAllTracks}
                   className="text-[#0071E3] dark:text-[#409CFF] hover:underline font-medium"
                 >
@@ -379,6 +488,7 @@ export const WorkbenchPage: React.FC = () => {
                 <span className="text-black/15 dark:text-white/15">|</span>
                 <button
                   type="button"
+                  disabled={apiMode && !selectedEpisode}
                   onClick={selectControlTracksOnly}
                   className="text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white"
                 >
@@ -388,6 +498,9 @@ export const WorkbenchPage: React.FC = () => {
             </div>
 
             <div className="md:col-span-8 divide-y divide-black/[0.06] dark:divide-white/[0.06] border-y border-black/[0.06] dark:border-white/[0.06]">
+              {apiMode && !selectedEpisode && <p className="py-4 text-sm text-slate-400">
+                {!episodeId && isMockTarget(targetId) ? '生成计划时由后端创建与目标和模式匹配的合成轨迹。' : '选择轨迹后可在此核对输入通道。'}
+              </p>}
               {ep.tracks.map((tr) => {
                 const checked = trackIds.includes(tr.id);
                 return (
@@ -427,7 +540,7 @@ export const WorkbenchPage: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
                       <span className="font-mono-num text-[11.5px] text-[#86868B] hidden sm:inline">
-                        {tr.sampleRateHz} Hz
+                        {apiMode ? (tr.sampleRateHz ? `${Number(tr.sampleRateHz.toFixed(3))} Hz（平均）` : '频率未知') : `${tr.sampleRateHz} Hz`}
                       </span>
                       <RoleBadge role={tr.role} />
                     </div>
@@ -444,7 +557,8 @@ export const WorkbenchPage: React.FC = () => {
                 目标设备与环境
               </h2>
               <p className="text-[12px] text-[#86868B] leading-relaxed">
-                切换目标不会自动下发动作，底盘移动能力默认保持隔离。
+                {apiMode ? '切换目标仅更新可用模式和轨道，生成计划后需手动启动。' :
+                  '切换目标不会自动下发动作，底盘移动能力默认保持隔离。'}
               </p>
             </div>
 
@@ -455,16 +569,16 @@ export const WorkbenchPage: React.FC = () => {
                     目标设备
                   </label>
                   <select
-                    value={targetId}
+                    aria-label="目标设备" value={targetId}
                     onChange={(e) => {
-                      setTargetId(e.target.value);
-                      markStale();
+                      const next = targets.find(t => t.id === e.target.value);
+                      if (next) changeTarget(next.id, apiMode && !next.supportedModes.includes(mode) ? next.supportedModes[0] : mode);
                     }}
                     className="studio-input w-full px-3.5 py-2.5 rounded-[10px] text-[13px]"
                   >
                     {targets.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.alias} ({t.rwParts.join(', ')})
+                        {apiMode ? t.alias : `${t.alias} (${t.rwParts.join(', ')})`}
                       </option>
                     ))}
                   </select>
@@ -476,16 +590,16 @@ export const WorkbenchPage: React.FC = () => {
                       仿真环境配置
                     </label>
                     <select
-                      value={envId}
+                      aria-label="仿真环境配置" value={envId}
                       onChange={(e) => {
                         setEnvId(e.target.value);
                         markStale();
                       }}
                       className="studio-input w-full px-3.5 py-2.5 rounded-[10px] text-[13px]"
                     >
-                      {environments.map((e) => (
+                      {environments.filter(e => !apiMode || (e.id === 'mock_env_v1') === !simulation).map((e) => (
                         <option key={e.id} value={e.id}>
-                          {e.name} ({e.version})
+                          {e.name} ({e.version}){apiMode ? ' · ' + e.id.slice(-8) : ''}
                         </option>
                       ))}
                     </select>
@@ -493,7 +607,7 @@ export const WorkbenchPage: React.FC = () => {
                 )}
               </div>
 
-              {mode === 'physics_replay' && (
+              {(contact || !apiMode && mode === 'physics_replay') && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12px]">
                   <span
                     className={`inline-flex items-center gap-2 font-medium ${
@@ -531,17 +645,56 @@ export const WorkbenchPage: React.FC = () => {
               <p className="text-[12px] text-[#86868B] leading-relaxed">
                 仅作用于本次执行计划，不会修改原技能修订的参数默认值。
               </p>
-              <button
+              {!apiMode && <button
                 type="button"
                 onClick={handleResetParams}
                 className="inline-flex items-center gap-1 text-[12px] text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white pt-1"
               >
                 <RotateCcw className="w-3 h-3" />
                 恢复默认参数
-              </button>
+              </button>}
             </div>
 
-            <div className="md:col-span-8 space-y-5">
+            {apiMode ? (
+              <div className="md:col-span-8 grid sm:grid-cols-2 gap-4 text-xs text-slate-300" onChange={markStale}>
+                {!simulation && <label>回环场景
+                  <select className="studio-input w-full mt-2 p-2 rounded-lg" value={scenario} onChange={e => setScenario(e.target.value as Scenario)}>
+                    <option value="normal">正常</option>
+                    <option value="warning">普通告警</option>
+                    <option value="rejected">拒绝接收</option>
+                    <option value="lost_result">最终结果丢失</option>
+                  </select>
+                </label>}
+                {loopback && <label>合成右爪闭合目标（0–79）
+                  <input className="studio-input w-full mt-2 p-2 rounded-lg" type="number" min={0} max={79} step={1}
+                    value={rightClose} onChange={e => setRightClose(e.target.value)} />
+                </label>}
+                {contact && <>
+                  <p className="sm:col-span-2 text-[12px] text-[#86868B]">接触计算从 22 秒开始。默认仅计算至 22.1 秒，用于短窗联调。完整捡布轨迹需覆盖至 67.06 秒。</p>
+                  <label>接触结束时间（秒）
+                    <input className="studio-input w-full mt-2 p-2 rounded-lg" type="number" min={22.02} max={67.06} step={0.005}
+                      value={endTime} onChange={e => setEndTime(e.target.value)} />
+                  </label>
+                  <label>布料初态偏移（米）
+                    <input className="studio-input w-full mt-2 p-2 rounded-lg" type="number" step={0.0005}
+                      value={offset} onChange={e => setOffset(e.target.value)} />
+                  </label>
+                  <label>掌轨来源
+                    <select className="studio-input w-full mt-2 p-2 rounded-lg" value={palmSource} onChange={e => setPalmSource(e.target.value)}>
+                      <option value="reference">正解参考</option>
+                      <option value="observed">Isaac 读回</option>
+                    </select>
+                  </label>
+                  <label>XT 驱动策略
+                    <select className="studio-input w-full mt-2 p-2 rounded-lg" value={driveEpisode} onChange={e => setDriveEpisode(e.target.value)}>
+                      <option value="">与输入轨迹相同</option>
+                      {episodes.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
+                    </select>
+                  </label>
+                </>}
+                {simulation && !contact && <p>采用所选环境的机器人运动参数。</p>}
+              </div>
+            ) : <div className="md:col-span-8 space-y-5">
               <div className="divide-y divide-black/[0.06] dark:divide-white/[0.06]">
                 {paramRows.map((row) => {
                   const numVal = Number(row.value) || row.min;
@@ -598,37 +751,37 @@ export const WorkbenchPage: React.FC = () => {
                   </select>
                 </div>
               )}
-            </div>
+            </div>}
           </section>
-        </div>
+        </fieldset>
 
         {/* RIGHT PANE: Seamless Frosted Inspector Rail (border-l only, NO nested card soup) */}
-        <aside className="xl:col-span-4 border-t xl:border-t-0 xl:border-l border-black/[0.07] dark:border-white/[0.08] bg-[#FAFAFC]/70 dark:bg-white/[0.018] px-6 lg:px-7 py-7 flex flex-col justify-between gap-6">
+        <aside className="min-w-0 xl:col-span-4 border-t xl:border-t-0 xl:border-l border-black/[0.07] dark:border-white/[0.08] bg-[#FAFAFC]/70 dark:bg-white/[0.018] px-6 lg:px-7 py-7 flex flex-col justify-between gap-6">
           <div className="space-y-6">
             {/* Inspector Status Header */}
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                <span className="inline-flex shrink-0 items-center gap-2 text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
                   <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
                   执行计划
                 </span>
                 {currentPlan && (
-                  <span className="font-mono text-[11px] text-[#86868B]">{currentPlan.id}</span>
+                  <span className="font-mono text-[11px] break-all text-right text-[#86868B]">{currentPlan.id}</span>
                 )}
               </div>
               <p className="text-[12px] text-[#6E6E73] dark:text-[#8E8E93]">{statusHeadline}</p>
             </div>
 
             {/* Open Chassis Isolation Schematic */}
-            <div className="-mx-2">
+            {!apiMode && <div className="-mx-2">
               <ChassisIsolationDiagram writeParts={previewWriteParts} />
-            </div>
+            </div>}
 
             {/* Clean Hairline Summary Rows */}
             <div className="divide-y divide-black/[0.06] dark:divide-white/[0.06] border-y border-black/[0.06] dark:border-white/[0.06] text-[12.5px]">
               <div className="py-2.5 flex items-center justify-between gap-3">
                 <span className="text-[#86868B]">执行模式</span>
-                <span className="font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">{MODE_LABELS[mode]}</span>
+                <span className="font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">{apiMode && mode === 'hardware_replay' ? '回环回放' : MODE_LABELS[mode]}</span>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-3">
                 <span className="text-[#86868B]">目标设备</span>
@@ -639,28 +792,47 @@ export const WorkbenchPage: React.FC = () => {
               <div className="py-2.5 flex items-center justify-between gap-3">
                 <span className="text-[#86868B]">轨道与时长</span>
                 <span className="font-mono-num text-[#1D1D1F] dark:text-[#F5F5F7]">
-                  {selectedTracks.length} 条 · {Number(paramDuration) || ep.durationSec}s
+                  {apiMode && currentPlan && !planStale
+                    ? `${currentPlan.trackIds.length} 条 · ${currentPlan.plannedDurationSec}s`
+                    : apiMode && !selectedEpisode ? '待生成' : `${selectedTracks.length} 条 · ${apiMode ? ep.durationSec : Number(paramDuration) || ep.durationSec}s`}
                 </span>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-3">
-                <span className="text-[#86868B] shrink-0">写入边界</span>
-                <span className="font-mono text-[11.5px] font-medium text-[#0071E3] dark:text-[#409CFF] truncate">
-                  {previewWriteParts.join(' · ')}
+                <span className="text-[#86868B] shrink-0">{apiMode ? '所需部件' : '写入边界'}</span>
+                <span className="font-mono text-[11.5px] font-medium text-[#0071E3] dark:text-[#409CFF] text-right break-words">
+                  {previewWriteParts.join(' · ') || '—'}
                 </span>
               </div>
               {currentPlan && (
                 <div className="py-2.5 flex items-center justify-between gap-3">
-                  <span className="text-[#86868B]">频率 / 帧数</span>
+                  <span className="text-[#86868B]">{apiMode ? '计划提交量' : '频率 / 帧数'}</span>
                   <span className="font-mono-num text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {currentPlan.frequencyHz} Hz · {currentPlan.batchCount} 帧
+                    {apiMode ? currentPlan.controlMode === 'none' ? '无指令提交' :
+                      `${currentPlan.batchCount} ${currentPlan.controlMode === 'trajectory' ? '段' : '次'}`
+                      : `${currentPlan.frequencyHz} Hz · ${currentPlan.batchCount} 帧`}
                   </span>
                 </div>
               )}
             </div>
 
+            {apiMode && currentPlan && !planStale && (
+              <div className="space-y-2 text-xs">
+                <h3 className="font-medium">已冻结的输入</h3>
+                <div className="font-mono text-[11px] break-all text-slate-400">{currentPlan.episodeId}</div>
+                <p className="break-words">{currentPlan.trackIds.join(' · ') || '无匹配轨道'}</p>
+                {currentPlan.environmentRevisionId && <p className="font-mono break-all">{currentPlan.environmentRevisionId}</p>}
+                {Object.keys(currentPlan.params).length > 0 && (
+                  <details className="text-slate-400">
+                    <summary className="cursor-pointer">计划参数</summary>
+                    <pre className="whitespace-pre-wrap break-all text-[11px] mt-2">{JSON.stringify(currentPlan.params, null, 2)}</pre>
+                  </details>
+                )}
+              </div>
+            )}
+
             {/* Subtle Left-Accent Validation Notice (No heavy box!) */}
             {currentPlan && (
-              <div className="space-y-4 text-[12px]">
+              <div className="space-y-4 text-[12px] [overflow-wrap:anywhere]">
                 {planStale && (
                   <div className="pl-3 border-l-2 border-[#FF9500] text-[#B25000] dark:text-[#FF9F0A] py-0.5">
                     输入或参数已变动，当前旧计划已失效，请重新生成计划。
@@ -680,7 +852,7 @@ export const WorkbenchPage: React.FC = () => {
                     ) : (
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    {currentPlan.ready ? '安全与依赖校验通过' : '存在阻断项，暂不可运行'}
+                    {currentPlan.ready ? '计划校验通过' : '存在阻断项，暂不可运行'}
                   </div>
                   <p className="text-[11.5px] opacity-90 leading-relaxed">{currentPlan.statusReason}</p>
                   {currentPlan.missingDependencies.length > 0 && (
@@ -734,28 +906,31 @@ export const WorkbenchPage: React.FC = () => {
 
           {/* Bottom Unified Launch Actions */}
           <div className="space-y-3 pt-4 border-t border-black/[0.06] dark:border-white/[0.07]">
+            {validationError && <p className="text-xs text-amber-500">{validationError}</p>}
+            {!currentPlan && launchError && <p className="text-xs text-red-500" role="alert">{launchError.msg}</p>}
             <button
               type="button"
+              disabled={!!busy || !!validationError || (apiMode && sessionRole === 'observer')}
               onClick={handleGeneratePlan}
-              className={`w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-full text-[13px] font-medium transition-all ${
+              className={`w-full disabled:opacity-40 inline-flex items-center justify-center gap-2 py-2.5 rounded-full text-[13px] font-medium transition-all ${
                 !currentPlan || planStale
                   ? 'btn-primary-glow'
                   : 'border border-black/[0.12] dark:border-white/[0.14] text-[#1D1D1F] dark:text-[#F5F5F7] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
               }`}
             >
               <FileCheck2 className="w-4 h-4" />
-              {currentPlan ? (planStale ? '重新生成计划' : '重新校验计划') : '生成并校验计划'}
+              {busy === 'plan' ? '正在校验…' : currentPlan ? (planStale ? '重新生成计划' : '重新校验计划') : '生成并校验计划'}
             </button>
 
             {currentPlan && (
               <button
                 type="button"
-                disabled={!currentPlan.ready || planStale || sessionRole === 'observer'}
+                disabled={!!busy || !!validationError || !currentPlan.ready || planStale || sessionRole === 'observer' || !idemKey}
                 onClick={() => handleStartRun()}
                 className="btn-primary-glow w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-full text-[13px] font-medium disabled:opacity-40"
               >
                 <Play className="w-4 h-4" />
-                启动一次运行
+                {busy === 'start' ? '正在启动…' : '启动一次运行'}
               </button>
             )}
 
@@ -771,6 +946,7 @@ export const WorkbenchPage: React.FC = () => {
               </span>
               <button
                 type="button"
+                disabled={apiMode && !selectedEpisode}
                 onClick={() => navigate({ page: 'data_inspect', episodeId })}
                 className="inline-flex items-center gap-1 font-medium text-[#0071E3] dark:text-[#409CFF] hover:underline shrink-0"
               >
