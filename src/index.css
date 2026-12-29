@@ -1,0 +1,495 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --apple-bg: #0b0b0d;
+  --apple-sidebar: rgba(20, 20, 22, 0.78);
+  --apple-surface: #1c1c1e;
+  --apple-surface-elevated: #242426;
+  --apple-surface-muted: #161618;
+  --apple-hairline: rgba(255, 255, 255, 0.09);
+  --apple-hairline-subtle: rgba(255, 255, 255, 0.06);
+  --apple-accent: #0a84ff;
+  --apple-accent-hover: #409cff;
+  --apple-accent-soft: rgba(10, 132, 255, 0.16);
+  --apple-text-primary: #f5f5f7;
+  --apple-text-secondary: #a1a1a6;
+  --apple-text-tertiary: #6e6e73;
+  --apple-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.65);
+  --apple-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.1) inset, 0 18px 40px -16px rgba(0, 0, 0, 0.78);
+}
+
+html.light {
+  color-scheme: light;
+  --apple-bg: #f5f5f7;
+  --apple-sidebar: rgba(238, 238, 241, 0.78);
+  --apple-surface: #ffffff;
+  --apple-surface-elevated: #ffffff;
+  --apple-surface-muted: #f2f2f7;
+  --apple-hairline: rgba(0, 0, 0, 0.08);
+  --apple-hairline-subtle: rgba(0, 0, 0, 0.05);
+  --apple-accent: #0071e3;
+  --apple-accent-hover: #0077ed;
+  --apple-accent-soft: rgba(0, 113, 227, 0.1);
+  --apple-text-primary: #1d1d1f;
+  --apple-text-secondary: #6e6e73;
+  --apple-text-tertiary: #86868b;
+  --apple-shadow: 0 2px 12px rgba(0, 0, 0, 0.04), 0 0 1px rgba(0, 0, 0, 0.08);
+  --apple-shadow-hover: 0 10px 28px -6px rgba(0, 0, 0, 0.09), 0 0 1px rgba(0, 0, 0, 0.1);
+}
+
+html,
+body {
+  font-family: var(--font-sans);
+  background-color: var(--apple-bg);
+  color: var(--apple-text-primary);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 220ms ease, color 220ms ease;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.022em;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pure Apple Neutral Canvas — zero noisy grids or neon blobs */
+.studio-canvas {
+  background-color: var(--apple-bg);
+  background-image: none;
+}
+
+/* macOS Vibrancy Frosted Glass Sidebar & Toolbar */
+.apple-sidebar {
+  background-color: var(--apple-sidebar);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border-color: var(--apple-hairline);
+}
+
+.apple-toolbar {
+  background-color: rgba(11, 11, 13, 0.72);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border-color: var(--apple-hairline);
+}
+
+html.light .apple-toolbar {
+  background-color: rgba(245, 245, 247, 0.78);
+}
+
+/* Elevated Apple Bento Card (smooth continuous corners, whisper hairline) */
+.glass-panel {
+  background: var(--apple-surface);
+  border: 1px solid var(--apple-hairline);
+  box-shadow: var(--apple-shadow);
+  backdrop-filter: blur(20px);
+}
+
+.glass-panel-hover {
+  transition: border-color 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    transform 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    box-shadow 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+.glass-panel-hover:hover {
+  border-color: rgba(10, 132, 255, 0.35);
+  transform: translateY(-2px);
+  box-shadow: var(--apple-shadow-hover);
+}
+
+html.light .glass-panel-hover:hover {
+  border-color: rgba(0, 113, 227, 0.28);
+}
+
+/* Replace sci-fi cut corners with smooth Apple continuous squircle cards */
+.chamfer-shell {
+  padding: 0;
+  border-radius: 22px;
+  background: transparent;
+  box-shadow: var(--apple-shadow);
+  border: 1px solid var(--apple-hairline);
+  overflow: hidden;
+  transition: box-shadow 220ms ease, border-color 220ms ease, transform 220ms ease;
+}
+
+.chamfer-shell:hover {
+  border-color: var(--apple-hairline);
+  box-shadow: var(--apple-shadow-hover);
+}
+
+.chamfer-card {
+  border-radius: 21px;
+  background: var(--apple-surface);
+  clip-path: none;
+}
+
+/* Calm Apple Segmented Control */
+.apple-segmented {
+  background: rgba(255, 255, 255, 0.08);
+  padding: 3px;
+  border-radius: 10px;
+}
+
+html.light .apple-segmented {
+  background: rgba(118, 118, 128, 0.12);
+}
+
+.apple-segmented-active {
+  background: #3a3a3c;
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+html.light .apple-segmented-active {
+  background: #ffffff;
+  color: #1d1d1f;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08), 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+/* Disable sci-fi scan laser beam for clean Apple restraint */
+.animate-scan-beam {
+  display: none;
+}
+
+/* Gentle SVG data flow animation */
+@keyframes flowDash {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.animate-flow-dash {
+  animation: flowDash 2.2s linear infinite;
+}
+
+@keyframes subtleFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+.animate-subtle-float {
+  animation: subtleFloat 5s ease-in-out infinite;
+}
+
+/* Iconic Apple System Blue Primary Button */
+.btn-primary-glow {
+  background: var(--apple-accent);
+  color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  border-radius: 9999px;
+  transition: background-color 150ms ease, transform 120ms ease, opacity 150ms ease;
+}
+
+.btn-primary-glow:hover:not(:disabled) {
+  background: var(--apple-accent-hover);
+}
+
+.btn-primary-glow:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Crisp macOS Form Inputs & Selects */
+.studio-input {
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.studio-input::placeholder {
+  color: #6e6e73;
+}
+
+.studio-input:focus {
+  outline: none;
+  border-color: #0a84ff;
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.25);
+  background-color: rgba(255, 255, 255, 0.09);
+}
+
+.studio-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+html.light .studio-input {
+  background-color: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  color: #1d1d1f;
+}
+
+html.light .studio-input::placeholder {
+  color: #86868b;
+}
+
+html.light .studio-input:focus {
+  border-color: #0071e3;
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.16);
+}
+
+select option {
+  background-color: #1c1c1e;
+  color: #f5f5f7;
+}
+
+html.light select option {
+  background-color: #ffffff;
+  color: #1d1d1f;
+}
+
+/* =========================================================
+ * Harmonize dark-authored utility tokens to Apple Neutral
+ * Palette in both Space Black (dark) & Daylight (light)
+ * ========================================================= */
+html.dark .text-cyan-100:not(.preserve-dark *),
+html.dark .text-cyan-200:not(.preserve-dark *),
+html.dark .text-cyan-200\/90:not(.preserve-dark *),
+html.dark .text-cyan-300:not(.preserve-dark *),
+html.dark .text-cyan-300\/90:not(.preserve-dark *),
+html.dark .text-cyan-300\/95:not(.preserve-dark *),
+html.dark .text-cyan-300\/80:not(.preserve-dark *),
+html.dark .text-cyan-400:not(.preserve-dark *) {
+  color: #409cff;
+}
+
+html.dark .bg-cyan-500\/10,
+html.dark .bg-cyan-500\/12,
+html.dark .bg-cyan-500\/15,
+html.dark .bg-cyan-500\/20 {
+  background-color: rgba(10, 132, 255, 0.15);
+}
+
+html.dark .border-cyan-400\/25,
+html.dark .border-cyan-400\/30,
+html.dark .border-cyan-400\/35,
+html.dark .border-cyan-400\/40,
+html.dark .border-cyan-400\/45,
+html.dark .border-cyan-400\/55,
+html.dark .border-cyan-400\/60 {
+  border-color: rgba(10, 132, 255, 0.4);
+}
+
+html.dark .bg-slate-950\/60,
+html.dark .bg-\[\#040812\],
+html.dark .bg-\[\#040812\]\/85,
+html.dark .bg-\[\#040914\]\/85,
+html.dark .bg-\[\#050a14\]\/80,
+html.dark .bg-\[\#070d1a\]\/90,
+html.dark .bg-\[\#090f1d\] {
+  background-color: #161618;
+}
+
+html.dark .bg-\[\#090f1d\] {
+  background-color: #1c1c1e;
+}
+
+/* Light mode crisp Apple typography & surface mapping */
+html.light .text-white:not(.preserve-dark):not(.preserve-dark *):not(.btn-primary-glow):not(.btn-primary-glow *) {
+  color: #1d1d1f;
+}
+
+html.light .text-slate-100:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-slate-200:not(.preserve-dark):not(.preserve-dark *) {
+  color: #1d1d1f;
+}
+
+html.light .text-slate-300:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-slate-300\/90:not(.preserve-dark):not(.preserve-dark *) {
+  color: #424245;
+}
+
+html.light .text-slate-400:not(.preserve-dark):not(.preserve-dark *) {
+  color: #6e6e73;
+}
+
+html.light .text-slate-500:not(.preserve-dark):not(.preserve-dark *) {
+  color: #86868b;
+}
+
+/* Apple Light semantic accents */
+html.light .text-cyan-100:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-cyan-200:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-cyan-200\/90:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-cyan-300:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-cyan-300\/90:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-cyan-300\/95:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-cyan-300\/80:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-cyan-400:not(.preserve-dark):not(.preserve-dark *) {
+  color: #0071e3;
+}
+
+html.light .bg-cyan-500\/10,
+html.light .bg-cyan-500\/12,
+html.light .bg-cyan-500\/15,
+html.light .bg-cyan-500\/20 {
+  background-color: rgba(0, 113, 227, 0.09);
+}
+
+html.light .border-cyan-400\/25,
+html.light .border-cyan-400\/30,
+html.light .border-cyan-400\/35,
+html.light .border-cyan-400\/40,
+html.light .border-cyan-400\/45,
+html.light .border-cyan-400\/55,
+html.light .border-cyan-400\/60 {
+  border-color: rgba(0, 113, 227, 0.32);
+}
+
+html.light .text-emerald-100:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-emerald-200:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-emerald-300:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-emerald-300\/90:not(.preserve-dark):not(.preserve-dark *) {
+  color: #1a7f37;
+}
+
+html.light .text-amber-100:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-amber-200:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-amber-200\/90:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-amber-300:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-amber-300\/90:not(.preserve-dark):not(.preserve-dark *) {
+  color: #b25000;
+}
+
+html.light .text-rose-100:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-rose-200:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-rose-300:not(.preserve-dark):not(.preserve-dark *) {
+  color: #c92a2a;
+}
+
+html.light .text-indigo-100:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-indigo-200:not(.preserve-dark):not(.preserve-dark *),
+html.light .text-indigo-300:not(.preserve-dark):not(.preserve-dark *) {
+  color: #5e5ce6;
+}
+
+html.light .text-violet-300:not(.preserve-dark):not(.preserve-dark *) {
+  color: #8944ab;
+}
+
+html.light .text-blue-100:not(.preserve-dark):not(.preserve-dark *) {
+  color: #0071e3;
+}
+
+/* Soft neutral surfaces in light mode */
+html.light .bg-white\/\[0\.02\],
+html.light .bg-white\/\[0\.03\],
+html.light .bg-white\/\[0\.04\],
+html.light .bg-white\/\[0\.05\],
+html.light .bg-white\/\[0\.06\] {
+  background-color: #f5f5f7;
+}
+
+html.light .bg-white\/10 {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+html.light .bg-slate-950\/60,
+html.light .bg-black\/30,
+html.light .bg-\[\#040812\],
+html.light .bg-\[\#040812\]\/85,
+html.light .bg-\[\#040914\]\/85,
+html.light .bg-\[\#050a14\]\/80,
+html.light .bg-\[\#070d1a\]\/90 {
+  background-color: #f5f5f7;
+}
+
+html.light .bg-\[\#090f1d\] {
+  background-color: #ffffff;
+}
+
+/* Whisper-quiet macOS hairlines */
+html.light .border-white\/\[0\.05\],
+html.light .border-white\/\[0\.06\],
+html.light .border-white\/\[0\.07\],
+html.light .border-white\/\[0\.08\],
+html.light .border-white\/\[0\.1\],
+html.light .border-white\/10,
+html.light .border-white\/12,
+html.light .border-white\/15,
+html.light .border-white\/20,
+html.light .border-white\/25 {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+html.light .divide-white\/\[0\.05\] > :not(:first-child),
+html.light .divide-white\/\[0\.06\] > :not(:first-child),
+html.light .divide-white\/\[0\.07\] > :not(:first-child),
+html.light .divide-white\/\[0\.08\] > :not(:first-child) {
+  border-color: rgba(0, 0, 0, 0.06);
+}
+
+html.light .hover\:bg-white\/\[0\.02\]:hover,
+html.light .hover\:bg-white\/\[0\.03\]:hover,
+html.light .hover\:bg-white\/\[0\.04\]:hover,
+html.light .hover\:bg-white\/\[0\.05\]:hover,
+html.light .hover\:bg-white\/\[0\.06\]:hover,
+html.light .hover\:bg-white\/\[0\.08\]:hover,
+html.light .hover\:bg-white\/\[0\.09\]:hover {
+  background-color: rgba(0, 0, 0, 0.04);
+}
+
+html.light .hover\:text-white:not(.preserve-dark):not(.preserve-dark *):hover {
+  color: #1d1d1f;
+}
+
+html.light .hover\:text-cyan-300:not(.preserve-dark):not(.preserve-dark *):hover {
+  color: #0071e3;
+}
+
+/* Preserve white copy on dark photographic overlays */
+.preserve-dark {
+  color: #f5f5f7;
+}
+
+/* Subtle macOS overlay scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 142, 147, 0.58);
+}
+
+.recharts-cartesian-grid-horizontal line,
+.recharts-cartesian-grid-vertical line {
+  stroke: rgba(142, 142, 147, 0.14);
+}
+
+.recharts-tooltip-wrapper {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
